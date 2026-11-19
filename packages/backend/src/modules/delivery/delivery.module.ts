@@ -7,6 +7,7 @@ import { Delivery } from './entities/delivery.entity';
 import { DeliveriesService } from './deliveries.service';
 import { DeliveryAuthService } from './delivery-auth.service';
 import { DeliveryAuthController } from './delivery-auth.controller';
+import { DeliveryProfileController } from './delivery-profile.controller';
 import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
 
 @Module({
@@ -22,7 +23,7 @@ import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
       }),
     }),
   ],
-  controllers: [DeliveryAuthController],
+  controllers: [DeliveryAuthController, DeliveryProfileController],
   providers: [DeliveriesService, DeliveryAuthService, DeliveryJwtStrategy],
   exports: [DeliveriesService, DeliveryAuthService],
 })

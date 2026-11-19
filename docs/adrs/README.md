@@ -27,6 +27,7 @@ Registro de decisiones arquitectonicas del proyecto ObraYa.
 | 021 | Banners publicitarios pagos en el home (mobile y web) | Aceptado | 2026-10-31 |
 | 022 | Ruteo de repartidores via deep link a Google Maps (Fase 4d) | Aceptado | 2026-11-16 |
 | 023 | Alcance correcto de rate limiting por throttler nombrado | Aceptado | 2026-11-16 |
+| 028 | Opciones de envío por zona, asignación por zona y por peso/vehículo | Aceptado | 2026-11-19 |
 
 ## Como agregar un ADR
 

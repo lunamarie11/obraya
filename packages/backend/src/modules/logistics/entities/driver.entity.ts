@@ -11,6 +11,7 @@ export enum VehicleType {
   CAMIONETA = 'Camioneta',
   BICICLETA = 'Bicicleta',
   A_PIE = 'APie',
+  CAMION = 'Camion', // ADR-028
 }
 
 @Entity('drivers')

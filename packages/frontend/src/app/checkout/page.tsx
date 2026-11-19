@@ -9,6 +9,13 @@ import { clearCart, updateCartItemQuantity, getCartGroupedByCompany } from '@/li
 import { getStoredBuyer } from '@/lib/buyer-auth';
 import { getBuyerAddresses, createBuyerAddress, deleteBuyerAddress, type BuyerAddress } from '@/lib/addresses';
 import { getShippingQuote } from '@/lib/marketplace';
+import type { DeliveryOption, FleetType, ShippingQuote } from '@obraya/shared';
+
+const SHIPPING_LABELS: Record<FleetType, string> = {
+  propia: 'Envío del vendedor',
+  tercerizada: 'Envío con repartidor ObraYa',
+  retiro_local: 'Retiro en el local',
+};
 import { useCart } from '@/hooks/useCart';
 import { MarketplaceHeader } from '@/components/marketplace/MarketplaceHeader';
 import { MapPin, Package, CheckCircle2, ArrowRight, Minus, Plus, Wallet, Landmark, CreditCard, LogIn, Trash2, Truck } from 'lucide-react';
@@ -100,7 +107,21 @@ export default function CheckoutPage() {
     ),
     enabled: !!address.postalCode.trim() && cartGroups.length > 0,
   });
-  const shippingTotal = shippingQuotes.reduce((sum, q) => sum + (q.available ? q.shippingCost : 0), 0);
+  // ADR-028: cada vendedor ofrece una o varias opciones para la zona del
+  // comprador; el comprador elige una por vendedor.
+  const [shippingChoice, setShippingChoice] = React.useState<Record<string, FleetType>>({});
+  const optionsFor = (q: ShippingQuote | undefined): DeliveryOption[] =>
+    q && q.available
+      ? q.options ?? [{ type: q.fleetType, shippingCost: q.shippingCost, promisedHours: q.promisedHours }]
+      : [];
+  const chosenOption = (companyId: string, q: ShippingQuote | undefined): DeliveryOption | undefined => {
+    const opts = optionsFor(q);
+    return opts.find((o) => o.type === shippingChoice[companyId]) ?? opts[0];
+  };
+  const shippingTotal = cartGroups.reduce(
+    (sum, g, i) => sum + (chosenOption(g.companyId, shippingQuotes[i])?.shippingCost ?? 0),
+    0,
+  );
 
   async function handleContinueFromAddress() {
     if (useManualForm && saveNewAddress && address.street.trim() && address.city.trim()) {
@@ -141,6 +162,7 @@ export default function CheckoutPage() {
             buyerName, buyerEmail, buyerPhone,
             notes: notes || undefined,
             deliveryAddress: address,
+            fleetType: chosenOption(group.companyId, shippingQuotes[cartGroups.findIndex((g) => g.companyId === group.companyId)])?.type,
             // Ver ADR-007: Mercado Pago genera un link de pago real (paymentUrl)
             // al crear el pedido; efectivo/transferencia se coordinan aparte.
             paymentMethod: PAYMENT_METHOD_DTO[paymentMethod],
@@ -385,17 +407,51 @@ export default function CheckoutPage() {
                   <p className="font-semibold text-slate-800">{address.street}</p>
                   <p className="text-sm text-slate-500">{[address.city, address.province, address.postalCode].filter(Boolean).join(', ')}</p>
                   {address.notes && <p className="text-sm text-slate-400 mt-1">{address.notes}</p>}
-                  {shippingQuotes.some((q) => q.available) && (
-                    <p className="text-sm text-slate-500 mt-2 flex items-center gap-1.5">
-                      <Truck size={14} className="text-orange-500" />
-                      Envío: {formatARS(shippingTotal)}
-                      {(() => {
-                        const withEta = shippingQuotes.find((q) => q.available);
-                        return withEta?.available ? ` · llega en ~${withEta.promisedHours}hs` : '';
-                      })()}
-                    </p>
-                  )}
                 </div>
+
+                {/* ADR-028: opciones de envío por vendedor */}
+                {cartGroups.some((_, i) => optionsFor(shippingQuotes[i]).length > 0) && (
+                  <div className="bg-slate-50 rounded-2xl p-4 space-y-4">
+                    <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide flex items-center gap-1.5">
+                      <Truck size={13} className="text-orange-500" /> ¿Cómo lo recibís?
+                    </p>
+                    {cartGroups.map((g, i) => {
+                      const opts = optionsFor(shippingQuotes[i]);
+                      if (!opts.length) return null;
+                      const selected = chosenOption(g.companyId, shippingQuotes[i]);
+                      return (
+                        <div key={g.companyId} className="space-y-2">
+                          {cartGroups.length > 1 && (
+                            <p className="text-xs text-slate-500">{g.items.map((it) => it.name).slice(0, 2).join(', ')}{g.items.length > 2 ? '…' : ''}</p>
+                          )}
+                          {opts.map((o) => (
+                            <button
+                              key={o.type}
+                              type="button"
+                              onClick={() => setShippingChoice({ ...shippingChoice, [g.companyId]: o.type })}
+                              className={clsx(
+                                'w-full flex items-start justify-between gap-3 p-3 rounded-xl border-2 text-left transition-all',
+                                selected?.type === o.type ? 'border-orange-500 bg-orange-50' : 'border-slate-200 bg-white hover:bg-slate-50',
+                              )}
+                            >
+                              <span>
+                                <span className="block text-sm font-semibold text-slate-900">{SHIPPING_LABELS[o.type]}</span>
+                                <span className="block text-xs text-slate-500 mt-0.5">
+                                  {o.type === 'retiro_local'
+                                    ? `${o.pickupAddress ?? 'En el local del vendedor'}${o.pickupHours ? ` · ${o.pickupHours}` : ''}${o.promisedHours ? ` · listo en ~${o.promisedHours}hs` : ''}`
+                                    : `Llega en ~${o.promisedHours}hs`}
+                                </span>
+                              </span>
+                              <span className="text-sm font-bold text-slate-900 shrink-0">
+                                {o.shippingCost ? formatARS(o.shippingCost) : 'Gratis'}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 <div className="bg-slate-50 rounded-2xl p-4">
                   <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-3">Pago</p>
@@ -435,7 +491,10 @@ export default function CheckoutPage() {
 
                 {createOrder.isError && (
                   <div className="bg-red-50 text-red-600 text-sm rounded-xl px-4 py-3">
-                    Error al procesar el pedido. Verificá los datos e intentá de nuevo.
+                    {(() => {
+                      const msg = (createOrder.error as any)?.response?.data?.message;
+                      return Array.isArray(msg) ? msg.join('. ') : msg || 'Error al procesar el pedido. Verificá los datos e intentá de nuevo.';
+                    })()}
                   </div>
                 )}
 

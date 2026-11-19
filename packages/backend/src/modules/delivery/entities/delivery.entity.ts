@@ -46,6 +46,11 @@ export class Delivery {
   @Column({ name: 'is_available', default: true })
   isAvailable: boolean;
 
+  // Ver ADR-028: códigos postales donde trabaja. Solo ve pedidos tercerizados
+  // cuya dirección de entrega cae acá. Vacío = no ve pedidos.
+  @Column({ name: 'zip_codes', type: 'jsonb', default: () => "'[]'" })
+  zipCodes: string[];
+
   @Column({ name: 'fcm_token', nullable: true, length: 255 })
   fcmToken: string;
 

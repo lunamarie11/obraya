@@ -1,3 +1,4 @@
+import { FleetType } from '../../users/entities/company.entity';
 import { IsArray, IsEnum, IsNotEmpty, IsOptional, IsString, ValidateNested, IsNumber, Min, IsObject } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -104,6 +105,13 @@ export class CreateOrderDto {
   @ValidateNested()
   @Type(() => OrderDeliveryAddressDto)
   deliveryAddress: OrderDeliveryAddressDto;
+
+  // Ver ADR-028: opción de envío elegida entre las de la zona del comprador.
+  // Si la zona tiene una sola opción se puede omitir.
+  @ApiPropertyOptional({ enum: FleetType, description: 'Opción de envío elegida (propia, tercerizada, retiro_local)' })
+  @IsOptional()
+  @IsEnum(FleetType)
+  fleetType?: FleetType;
 
   @ApiPropertyOptional({ enum: PaymentMethod, description: 'Método de pago elegido. Default: Efectivo' })
   @IsOptional()

@@ -80,14 +80,28 @@ export default function OrderDetailPage({ params }: { params: { id: string } }) 
             <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide">Seguimiento</p>
             <span className={`badge-${order.status.toLowerCase()}`}>{order.status}</span>
           </div>
-          <OrderStatusStepper status={order.status} />
+          <OrderStatusStepper status={order.status} pickup={(order as any).fleetType === 'retiro_local'} />
           {order.status === 'Cancelado' && order.rejectionReason && (
             <p className="text-sm text-red-500 mt-4">Motivo: {order.rejectionReason}</p>
           )}
         </div>
 
+        {/* ADR-028: retiro en el local */}
+        {(order as any).fleetType === 'retiro_local' && (
+          <div className="card-ios p-5">
+            <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-3 flex items-center gap-1.5">
+              <MapPin size={14} /> Retiro en el local
+            </p>
+            {order.status === 'Despachado' && (
+              <p className="text-sm font-semibold text-green-600 mb-2">¡Tu pedido está listo para retirar!</p>
+            )}
+            <p className="font-semibold text-slate-800">{(order as any).pickupInfo?.address ?? 'En el local del vendedor'}</p>
+            {(order as any).pickupInfo?.hours && <p className="text-sm text-slate-500">{(order as any).pickupInfo.hours}</p>}
+          </div>
+        )}
+
         {/* Delivery address */}
-        {order.deliveryAddress && (
+        {order.deliveryAddress && (order as any).fleetType !== 'retiro_local' && (
           <div className="card-ios p-5">
             <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-3 flex items-center gap-1.5">
               <MapPin size={14} /> Entrega en
@@ -121,6 +135,13 @@ export default function OrderDetailPage({ params }: { params: { id: string } }) 
             <span className="font-semibold text-slate-800">Total</span>
             <span className="text-xl font-extrabold text-slate-900">{formatARS(order.totalAmount)}</span>
           </div>
+          {/* Bug #11: datos de la factura electrónica (AFIP) */}
+          {(order as any).afipInvoiceNumber && (
+            <p className="text-xs text-slate-500 mt-3">
+              Factura {(order as any).afipInvoiceType} N° {(order as any).afipInvoiceNumber}
+              {(order as any).afipCae && ` · CAE ${(order as any).afipCae}`}
+            </p>
+          )}
         </div>
 
         {/* Calificar pedido (solo si ya fue entregado) */}

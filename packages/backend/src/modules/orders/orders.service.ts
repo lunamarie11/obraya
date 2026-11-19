@@ -29,7 +29,10 @@ import { AfipService } from '../afip/afip.service';
 import { DriversService } from '../logistics/drivers.service';
 import { GoogleMapsService } from '../logistics/google-maps.service';
 import { LogisticsService } from '../logistics/logistics.service';
-import { Company, resolveDeliveryZone } from '../users/entities/company.entity';
+import { Company, DeliveryOption, FleetType, normalizePostalCode, resolveDeliveryZone } from '../users/entities/company.entity';
+import { VEHICLE_CAPACITY_KG, LARGE_ORDER_MIN_CAPACITY_KG, canVehicleCarry } from '../logistics/vehicle-capacity';
+import { VehicleType } from '../logistics/entities/driver.entity';
+import { DeliveriesService } from '../delivery/deliveries.service';
 import { UserRole } from '../users/entities/company-user.entity';
 
 @Injectable()
@@ -48,6 +51,7 @@ export class OrdersService {
     @InjectRepository(Product)
     private readonly productRepo: Repository<Product>,
     private readonly pricesService: PricesService,
+    private readonly deliveriesService: DeliveriesService,
     private readonly dataSource: DataSource,
     private readonly stockService: StockService,
     private readonly paymentsService: PaymentsService,
@@ -95,7 +99,20 @@ export class OrdersService {
     // Ver ADR-017: cola de reparto separada en "disponibles" vs "mis pedidos".
     // assignedToMe se resuelve siempre contra el usuario autenticado, nunca
     // contra un id arbitrario recibido por query string.
-    if (query.unassigned) qb.andWhere('order.assignedDriverId IS NULL');
+    if (query.unassigned) {
+      qb.andWhere('order.assignedDriverId IS NULL');
+      // Ver ADR-028: los pedidos con retiro no se reparten, y el repartidor
+      // solo ve lo que su vehículo puede llevar.
+      qb.andWhere("(order.fleetType IS NULL OR order.fleetType <> 'retiro_local')");
+      if (currentUserId) {
+        const { vehicleType } = await this.driversService.getProfile(currentUserId);
+        const capacity = vehicleType ? VEHICLE_CAPACITY_KG[vehicleType] : undefined;
+        if (capacity !== undefined && Number.isFinite(capacity)) {
+          qb.andWhere('COALESCE(order.totalWeightKg, 0) <= :capacity', { capacity });
+          if (capacity < LARGE_ORDER_MIN_CAPACITY_KG) qb.andWhere('order.weightIncomplete = false');
+        }
+      }
+    }
     if (query.assignedToMe) qb.andWhere('order.assignedDriverId = :currentUserId', { currentUserId });
 
     if (query.search) {
@@ -130,7 +147,41 @@ export class OrdersService {
       order: { messages: { createdAt: 'ASC' } },
     });
     if (!order) throw new NotFoundException('Pedido no encontrado');
-    return order;
+    return Object.assign(order, { deliveryWarning: await this.computeDeliveryWarning(order) });
+  }
+
+  // Ver ADR-028: si un pedido tercerizado no tiene ningún delivery
+  // independiente que pueda tomarlo (zona o vehículo), el comercio lo ve en el
+  // detalle para resolverlo con su flota propia.
+  private async computeDeliveryWarning(order: Order): Promise<string | null> {
+    const isTercerizada = !order.fleetType || order.fleetType === FleetType.TERCERIZADA;
+    const pending = [OrderStatus.ACEPTADO, OrderStatus.PREPARACION, OrderStatus.DESPACHADO].includes(order.status);
+    if (!isTercerizada || !pending || order.assignedDriverId || order.assignedDeliveryId) return null;
+    const deliveries = await this.deliveriesService.findActiveAvailable().catch(() => []);
+    const eligible = deliveries.filter((d) => this.deliveryIneligibilityReason(order, d) === null);
+    if (eligible.length) return null;
+    const size = order.weightIncomplete
+      ? 'grande (hay productos sin peso cargado)'
+      : `de ${Number(order.totalWeightKg ?? 0)} kg`;
+    return `Ningún repartidor independiente disponible trabaja en el código postal ${order.deliveryAddress?.postalCode ?? '—'} con un vehículo para un pedido ${size}. Podés entregarlo con tu flota propia.`;
+  }
+
+  // null = el delivery puede tomar el pedido; si no, el motivo.
+  private deliveryIneligibilityReason(
+    order: Order,
+    delivery: { vehicleType?: VehicleType | null; zipCodes?: string[] | null },
+  ): string | null {
+    if (order.fleetType && order.fleetType !== FleetType.TERCERIZADA) {
+      return 'Este pedido no es para repartidores independientes';
+    }
+    const zips = new Set((delivery.zipCodes ?? []).map((z) => normalizePostalCode(z)));
+    if (!zips.has(normalizePostalCode(order.deliveryAddress?.postalCode))) {
+      return 'Este pedido no es de tus zonas de trabajo';
+    }
+    if (!canVehicleCarry(delivery.vehicleType, order)) {
+      return 'Tu vehículo no puede llevar este pedido';
+    }
+    return null;
   }
 
   async create(companyId: string, buyerId: string, dto: CreateOrderDto): Promise<Order> {
@@ -161,8 +212,25 @@ export class OrdersService {
     // bloquea la creación del pedido.
     const company = await this.companyRepo.findOne({ where: { id: companyId } });
     const zone = resolveDeliveryZone(company?.deliveryZones, dto.deliveryAddress?.postalCode);
-    const shippingCost = zone?.shippingCost ?? 0;
+
+    // Ver ADR-028: la opción elegida tiene que existir en la zona; costo y
+    // datos de retiro salen de la zona, nunca del cliente.
+    let option: DeliveryOption | null = null;
+    if (zone?.options.length) {
+      if (dto.fleetType) {
+        option = zone.options.find((o) => o.type === dto.fleetType) ?? null;
+        if (!option) {
+          throw new BadRequestException('La opción de envío elegida no está disponible para tu código postal');
+        }
+      } else if (zone.options.length === 1) {
+        option = zone.options[0];
+      } else {
+        throw new BadRequestException('Elegí una opción de envío');
+      }
+    }
+    const shippingCost = option?.shippingCost ?? 0;
     const totalAmount = itemsTotal + shippingCost;
+    const { totalWeightKg, weightIncomplete } = await this.computeOrderWeight(companyId, dto.items);
 
     // Comisión de ObraYa: % sobre itemsTotal (la venta en sí, sin contar el
     // envío, que es un costo logístico que pasa íntegro al fabricante/flota).
@@ -190,6 +258,13 @@ export class OrdersService {
       totalAmount,
       shippingCost,
       shippingZoneName: zone?.name,
+      fleetType: option?.type ?? null,
+      pickupInfo:
+        option?.type === FleetType.RETIRO_LOCAL
+          ? { address: option.pickupAddress ?? null, hours: option.pickupHours ?? null }
+          : null,
+      totalWeightKg,
+      weightIncomplete,
       currency: 'ARS',
       notes: dto.notes,
       deliveryAddress: dto.deliveryAddress,
@@ -230,6 +305,9 @@ export class OrdersService {
       }
     }
 
+    // ADR-028 / bug #11: comprobante de compra por mail (best-effort).
+    this.notifyBuyer(saved, OrderStatus.NUEVO);
+
     return saved;
   }
 
@@ -239,6 +317,31 @@ export class OrdersService {
     const items = await this.priceItemsServerSide(dto.companyId, dto.items ?? []);
     const order = await this.create(dto.companyId, buyerId, { ...dto, items });
     return this.hideFinancials(order);
+  }
+
+  // Ver ADR-028: peso total del pedido = Σ peso por unidad × cantidad. Si
+  // algún producto no tiene peso cargado, weightIncomplete = true (el pedido
+  // se trata como grande al asignar repartidor).
+  private async computeOrderWeight(
+    companyId: string,
+    items: CreateOrderDto['items'],
+  ): Promise<{ totalWeightKg: number; weightIncomplete: boolean }> {
+    const ids = [...new Set((items ?? []).map((i) => i.productId).filter(Boolean))];
+    const products = ids.length
+      ? await this.productRepo.find({ where: { id: In(ids), companyId }, select: ['id', 'weightKg'] })
+      : [];
+    const weights = new Map(products.map((p) => [p.id, p.weightKg]));
+    let total = 0;
+    let incomplete = false;
+    for (const item of items ?? []) {
+      const w = weights.get(item.productId);
+      if (w == null || !(Number(w) > 0)) {
+        incomplete = true;
+        continue;
+      }
+      total += Number(w) * Number(item.quantity);
+    }
+    return { totalWeightKg: Math.round(total * 1000) / 1000, weightIncomplete: incomplete };
   }
 
   // SEGURIDAD (19/11/2026): antes se usaba el unitPrice que mandaba el
@@ -352,6 +455,17 @@ export class OrdersService {
       throw new ForbiddenException('Marcate disponible para tomar pedidos antes de reclamar uno');
     }
 
+    // ADR-028: retiro no se reparte; el vehículo tiene que poder llevarlo.
+    const target = await this.orderRepo.findOne({ where: { id, companyId } });
+    if (!target) throw new NotFoundException('Pedido no encontrado');
+    if (target.fleetType === FleetType.RETIRO_LOCAL) {
+      throw new BadRequestException('Este pedido es con retiro en el local, no se reparte');
+    }
+    const { vehicleType } = await this.driversService.getProfile(userId);
+    if (!canVehicleCarry(vehicleType, target)) {
+      throw new ForbiddenException('Tu vehículo no puede llevar este pedido');
+    }
+
     const result = await this.orderRepo
       .createQueryBuilder()
       .update(Order)
@@ -381,13 +495,20 @@ export class OrdersService {
   // Ver ADR-026: pedidos Despachados disponibles para CUALQUIER delivery
   // independiente del marketplace (sin filtro de company_id, a diferencia
   // de claimOrder/findAll que son siempre de una sola empresa).
-  async findAvailableForDelivery(): Promise<Order[]> {
-    const orders = await this.orderRepo.find({
-      where: { status: OrderStatus.DESPACHADO, assignedDriverId: undefined, assignedDeliveryId: undefined },
-      relations: ['items'],
-      order: { createdAt: 'ASC' },
-    });
-    return this.hideFinancialsAll(orders.filter((o) => !o.assignedDriverId && !o.assignedDeliveryId));
+  // ADR-028: solo pedidos tercerizados (o anteriores a ADR-028) de sus zonas
+  // y que su vehículo pueda llevar.
+  async findAvailableForDelivery(deliveryId: string): Promise<Order[]> {
+    const delivery = await this.deliveriesService.findById(deliveryId);
+    if (!delivery?.zipCodes?.length) return [];
+    const orders = await this.orderRepo
+      .createQueryBuilder('order')
+      .leftJoinAndSelect('order.items', 'items')
+      .where('order.status = :status', { status: OrderStatus.DESPACHADO })
+      .andWhere('order.assignedDriverId IS NULL AND order.assignedDeliveryId IS NULL')
+      .andWhere("(order.fleetType IS NULL OR order.fleetType = 'tercerizada')")
+      .orderBy('order.createdAt', 'ASC')
+      .getMany();
+    return this.hideFinancialsAll(orders.filter((o) => this.deliveryIneligibilityReason(o, delivery) === null));
   }
 
   async findAllForDelivery(deliveryId: string): Promise<Order[]> {
@@ -403,6 +524,15 @@ export class OrdersService {
   // scope de empresa (ver ADR-026): un delivery independiente puede
   // reclamar el pedido de cualquier fabricante.
   async claimOrderForDelivery(id: string, deliveryId: string): Promise<Order> {
+    // ADR-028: mismas reglas que el listado (no alcanza con esconderlo).
+    const [order, delivery] = await Promise.all([
+      this.orderRepo.findOne({ where: { id } }),
+      this.deliveriesService.findById(deliveryId),
+    ]);
+    if (!order) throw new NotFoundException('Pedido no encontrado');
+    const reason = this.deliveryIneligibilityReason(order, delivery ?? {});
+    if (reason) throw new ForbiddenException(reason);
+
     const result = await this.orderRepo
       .createQueryBuilder()
       .update(Order)
@@ -490,7 +620,9 @@ export class OrdersService {
       this.companyRepo.findOne({ where: { id: order.companyId } }).catch(() => null),
     ])
       .then(([buyer, company]) => {
-        this.notificationsService.notifyOrderStatus(buyer?.fcmToken, order.orderNumber, status);
+        this.notificationsService.notifyOrderStatus(buyer?.fcmToken, order.orderNumber, status, {
+          pickup: order.fleetType === FleetType.RETIRO_LOCAL,
+        });
         const to = buyer?.email || order.buyerEmail;
         if (!to) return;
         return this.emailService.sendOrderStatusEmail(to, {
@@ -509,6 +641,12 @@ export class OrdersService {
           deliveryAddress: order.deliveryAddress,
           date: status === OrderStatus.ENTREGADO && order.actualDeliveryDate ? order.actualDeliveryDate : new Date(),
           rejectionReason: order.rejectionReason,
+          fleetType: order.fleetType,
+          pickupInfo: order.pickupInfo,
+          paymentMethod: order.paymentMethod,
+          invoice: order.afipInvoiceNumber
+            ? { type: order.afipInvoiceType, number: order.afipInvoiceNumber, cae: order.afipCae }
+            : null,
         });
       })
       .catch((err) => this.logger.warn(`No se pudo notificar al comprador ${order.buyerId}: ${(err as Error).message}`));

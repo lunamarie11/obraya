@@ -545,6 +545,7 @@ const VEHICLE_TYPES = [
   { value: 'Moto', label: 'Moto' },
   { value: 'Auto', label: 'Auto' },
   { value: 'Camioneta', label: 'Camioneta' },
+  { value: 'Camion', label: 'Camión' },
   { value: 'Bicicleta', label: 'Bicicleta' },
   { value: 'APie', label: 'A pie' },
 ];

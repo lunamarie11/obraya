@@ -63,7 +63,7 @@ export default function ProductsPage() {
             type="button"
             onClick={() => downloadCsvTemplate(PRODUCTS_TEMPLATE.filename, PRODUCTS_TEMPLATE.headers, PRODUCTS_TEMPLATE.rows)}
             className="text-sm text-slate-600 hover:text-orange-600 flex items-center gap-1.5 px-2"
-            title="Columnas: Nombre (obligatoria), SKU, Descripción, Categoría, Marca, Unidad de medida, Precio (con IVA), Stock"
+            title="Columnas: Nombre (obligatoria), SKU, Descripción, Categoría, Marca, Unidad de medida, Peso (kg), Precio (con IVA), Stock"
           >
             <Download size={14} /> Plantilla
           </button>
@@ -162,6 +162,10 @@ export default function ProductsPage() {
                     <p className="text-base font-bold text-slate-900 mt-1">{formatARS(product.currentPrice)}</p>
                   ) : (
                     <p className="text-xs text-amber-600 mt-1">Sin precio cargado</p>
+                  )}
+                  {/* ADR-028: sin peso el pedido se trata como grande */}
+                  {product.weightKg == null && (
+                    <p className="text-xs text-amber-600 mt-0.5" title="Sin peso, los pedidos con este producto solo los pueden llevar autos o vehículos más grandes">Sin peso cargado</p>
                   )}
                   {product.category && (
                     <span className="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-orange-50 text-orange-600 border border-orange-200 text-xs">

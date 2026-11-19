@@ -9,7 +9,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { v4 as uuidv4 } from 'uuid';
-import { Company, CompanyStatus, CompanyIvaCondition } from './entities/company.entity';
+import { Company, CompanyStatus, CompanyIvaCondition, FleetType, normalizePostalCode } from './entities/company.entity';
 import { CompanyUser, UserRole } from './entities/company-user.entity';
 import { RegisterCompanyDto } from './dto/register-company.dto';
 import { InviteUserDto } from './dto/invite-user.dto';
@@ -140,7 +140,26 @@ export class UsersService {
   // Zonas de entrega: separado de updateCompanyProfile para que Logistica
   // pueda configurar entregas sin acceso a datos bancarios (ver ADR-016).
   async updateDeliveryZones(id: string, deliveryZones: Company['deliveryZones']): Promise<Company> {
-    await this.companyRepo.update(id, { deliveryZones });
+    // Ver ADR-028: limpia códigos postales, una opción por tipo y datos de
+    // retiro solo en la opción de retiro.
+    const clean = deliveryZones.map((zone) => {
+      const seen = new Set<string>();
+      const options = zone.options.filter((o) => (seen.has(o.type) ? false : (seen.add(o.type), true)));
+      return {
+        id: zone.id,
+        name: zone.name.trim(),
+        zipCodes: [...new Set(zone.zipCodes.map((z) => normalizePostalCode(z)).filter(Boolean))],
+        options: options.map((o) => ({
+          type: o.type,
+          shippingCost: o.type === FleetType.RETIRO_LOCAL ? 0 : o.shippingCost,
+          promisedHours: o.promisedHours,
+          ...(o.type === FleetType.RETIRO_LOCAL
+            ? { pickupAddress: o.pickupAddress?.trim() ?? null, pickupHours: o.pickupHours?.trim() || null }
+            : {}),
+        })),
+      };
+    });
+    await this.companyRepo.update(id, { deliveryZones: clean });
     return this.companyRepo.findOne({ where: { id } }) as Promise<Company>;
   }
 

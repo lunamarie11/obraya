@@ -50,13 +50,16 @@ export class NotificationsService implements OnModuleInit {
     fcmToken: string | null | undefined,
     orderNumber: string,
     status: OrderStatus,
+    opts: { pickup?: boolean } = {},
   ): Promise<void> {
     if (!fcmToken) return;
 
     const messages: Partial<Record<OrderStatus, { title: string; body: string }>> = {
       [OrderStatus.ACEPTADO]:    { title: 'Pedido aceptado', body: `Tu pedido ${orderNumber} fue aceptado y pasa a preparación.` },
       [OrderStatus.PREPARACION]: { title: 'Preparando tu pedido', body: `${orderNumber} está siendo preparado.` },
-      [OrderStatus.DESPACHADO]:  { title: 'Tu pedido está en camino', body: `${orderNumber} fue despachado.` },
+      [OrderStatus.DESPACHADO]:  opts.pickup
+        ? { title: 'Listo para retirar', body: `Tu pedido ${orderNumber} ya está listo para retirar.` }
+        : { title: 'Tu pedido está en camino', body: `${orderNumber} fue despachado.` },
       [OrderStatus.ENTREGADO]:   { title: 'Pedido entregado', body: `${orderNumber} fue entregado. ¡Gracias por comprar en ObraYa!` },
       [OrderStatus.CANCELADO]:   { title: 'Pedido cancelado', body: `Tu pedido ${orderNumber} fue cancelado.` },
     };

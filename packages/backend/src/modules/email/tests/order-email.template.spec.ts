@@ -1,6 +1,7 @@
 import { OrderStatus } from '../../orders/entities/order.entity';
 import { renderOrderStatusEmail, OrderEmailData } from '../order-email.template';
 import { EmailService } from '../email.service';
+import { FleetType } from '../../users/entities/company.entity';
 
 // Bug #10 (QA 18/11/2026): mail de pedido entregado sin detalle, sin diseño,
 // remitente "no-reply" y Gmail lo detectaba como otro idioma.
@@ -72,8 +73,31 @@ describe('renderOrderStatusEmail()', () => {
     expect(html).toContain('Motivo: Sin stock');
   });
 
-  it('Nuevo no manda mail', () => {
-    expect(renderOrderStatusEmail({ ...base, status: OrderStatus.NUEVO }, ctx)).toBeNull();
+  it('Nuevo: comprobante de compra con forma de pago', () => {
+    const { subject, html } = renderOrderStatusEmail({ ...base, status: OrderStatus.NUEVO, paymentMethod: 'MercadoPago' }, ctx)!;
+    expect(subject).toContain('comprobante de compra');
+    expect(html).toContain('Este mail es tu comprobante de compra');
+    expect(html).toContain('Mercado Pago');
+  });
+
+  it('ADR-028: retiro despachado → "listo para retirar" con dirección y horario', () => {
+    const { subject, html } = renderOrderStatusEmail({
+      ...base,
+      status: OrderStatus.DESPACHADO,
+      fleetType: FleetType.RETIRO_LOCAL,
+      pickupInfo: { address: 'Av. Corrientes 1234', hours: 'Lun a Vie 8 a 17' },
+    }, ctx)!;
+    expect(subject).toContain('listo para retirar');
+    expect(html).toContain('Retiro: Av. Corrientes 1234 (Lun a Vie 8 a 17)');
+  });
+
+  it('muestra la factura AFIP cuando existe', () => {
+    const { html } = renderOrderStatusEmail({
+      ...base,
+      status: OrderStatus.DESPACHADO,
+      invoice: { type: 'C', number: '00001-00000042', cae: '74123456789012' },
+    }, ctx)!;
+    expect(html).toContain('C N° 00001-00000042 · CAE 74123456789012');
   });
 
   it('sin mail de soporte configurado no muestra la línea de contacto', () => {

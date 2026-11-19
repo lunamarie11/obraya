@@ -72,7 +72,7 @@ describe('UsersService', () => {
   describe('updateDeliveryZones', () => {
     it('actualiza unicamente deliveryZones', async () => {
       const zones = [
-        { id: 'z1', name: 'CABA', zipCodes: ['1425'], promisedHours: 24, fleetType: FleetType.PROPIA, shippingCost: 500 },
+        { id: 'z1', name: 'CABA', zipCodes: ['1425'], options: [{ type: FleetType.PROPIA, shippingCost: 500, promisedHours: 24 }] },
       ];
       const updated = makeCompany({ deliveryZones: zones });
       mockCompanyRepo.findOne.mockResolvedValue(updated);
@@ -81,6 +81,35 @@ describe('UsersService', () => {
 
       expect(mockCompanyRepo.update).toHaveBeenCalledWith('company-uuid-1', { deliveryZones: zones });
       expect(result.deliveryZones).toEqual(zones);
+    });
+
+    it('ADR-028: limpia códigos postales, deja una opción por tipo y datos de retiro solo en el retiro', async () => {
+      mockCompanyRepo.findOne.mockResolvedValue(makeCompany({}));
+      await service.updateDeliveryZones('company-uuid-1', [
+        {
+          id: 'z1',
+          name: ' Almagro ',
+          zipCodes: [' 1173 ', '1173', 'c1181abc', ''],
+          options: [
+            { type: FleetType.TERCERIZADA, shippingCost: 800, promisedHours: 24, pickupAddress: 'no va' },
+            { type: FleetType.TERCERIZADA, shippingCost: 1, promisedHours: 1 },
+            { type: FleetType.RETIRO_LOCAL, shippingCost: 999, promisedHours: 2, pickupAddress: ' Av. Corrientes 1234 ', pickupHours: '' },
+          ],
+        },
+      ] as any);
+      expect(mockCompanyRepo.update).toHaveBeenCalledWith('company-uuid-1', {
+        deliveryZones: [
+          {
+            id: 'z1',
+            name: 'Almagro',
+            zipCodes: ['1173', 'C1181ABC'],
+            options: [
+              { type: FleetType.TERCERIZADA, shippingCost: 800, promisedHours: 24 },
+              { type: FleetType.RETIRO_LOCAL, shippingCost: 0, promisedHours: 2, pickupAddress: 'Av. Corrientes 1234', pickupHours: null },
+            ],
+          },
+        ],
+      });
     });
   });
 

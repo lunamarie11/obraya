@@ -1,13 +1,4 @@
-import {
-  IsString,
-  IsNotEmpty,
-  IsOptional,
-  Length,
-  IsArray,
-  IsBoolean,
-  ValidateNested,
-  IsObject,
-} from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, Length, IsArray, IsBoolean, ValidateNested, IsObject, IsNumber, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -71,6 +62,14 @@ export class CreateProductDto {
   @IsString()
   @Length(1, 30)
   unitOfMeasure?: string;
+
+  // Ver ADR-028: peso por unidad en kg. Define qué vehículos pueden llevar el pedido.
+  @ApiPropertyOptional({ description: 'Peso por unidad en kg', example: 50 })
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 3 })
+  @Min(0.001)
+  @Max(100000)
+  weightKg?: number | null;
 
   @ApiPropertyOptional({ type: [CreateVariantDto] })
   @IsOptional()

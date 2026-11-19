@@ -23,6 +23,12 @@ const STATUS_FLOW: Record<string, { next: string; label: string } | null> = {
   Cancelado:   null,
 };
 
+const FLEET_LABELS: Record<string, string> = {
+  propia: 'Flota propia',
+  tercerizada: 'Repartidor ObraYa (tercerizada)',
+  retiro_local: 'Retiro en el local',
+};
+
 const STATUS_COLORS: Record<string, string> = {
   Nuevo:       'bg-blue-50 text-blue-600 border-blue-200',
   Aceptado:    'bg-indigo-50 text-indigo-600 border-indigo-200',
@@ -308,6 +314,25 @@ export default function OrderDetailPage() {
                 <h3 className="font-semibold text-slate-700 text-sm mb-3 flex items-center gap-2">
                   <MapPin size={14} className="text-slate-500" /> Entrega
                 </h3>
+                {/* ADR-028: opción elegida, peso y aviso si nadie puede llevarlo */}
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 border border-orange-200">
+                    {FLEET_LABELS[order.fleetType ?? 'tercerizada']}
+                  </span>
+                  {order.totalWeightKg != null && (
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                      {order.weightIncomplete ? `${Number(order.totalWeightKg)} kg + productos sin peso` : `${Number(order.totalWeightKg)} kg`}
+                    </span>
+                  )}
+                </div>
+                {order.fleetType === 'retiro_local' && (
+                  <p className="text-sm text-slate-700 mb-2">
+                    Retira en: {order.pickupInfo?.address ?? '—'}{order.pickupInfo?.hours ? ` (${order.pickupInfo.hours})` : ''}
+                  </p>
+                )}
+                {order.deliveryWarning && (
+                  <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mb-2">{order.deliveryWarning}</p>
+                )}
                 <div className="text-sm text-slate-500 space-y-0.5">
                   <p className="text-slate-900 font-medium">{order.deliveryAddress.street}</p>
                   <p>{order.deliveryAddress.city}, {order.deliveryAddress.province}</p>

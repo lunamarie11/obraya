@@ -5,6 +5,7 @@ import {
   CreateDateColumn,
   UpdateDateColumn,
   OneToMany,
+  AfterLoad,
 } from 'typeorm';
 import { CompanyUser } from './company-user.entity';
 
@@ -32,15 +33,54 @@ export enum FleetType {
   RETIRO_LOCAL = 'retiro_local',
 }
 
+// Ver ADR-028: una zona ofrece una o varias opciones de envío; el comprador
+// elige una en el checkout. El retiro también es por zona.
+export interface DeliveryOption {
+  type: FleetType;
+  // Costo de envío en centavos de ARS, igual convención que Order.totalAmount.
+  shippingCost: number;
+  promisedHours: number;
+  // Solo retiro_local: dónde y cuándo retirar.
+  pickupAddress?: string | null;
+  pickupHours?: string | null;
+}
+
 export interface DeliveryZone {
   id: string;
   name: string;
   // Códigos postales cubiertos por esta zona (match exacto, ver resolveDeliveryZone).
   zipCodes: string[];
-  promisedHours: number;
-  fleetType: FleetType;
-  // Costo de envío en centavos de ARS, igual convención que Order.totalAmount.
-  shippingCost: number;
+  options: DeliveryOption[];
+}
+
+// Forma vieja (ADR-012, antes de ADR-028): una sola opción por zona.
+interface LegacyDeliveryZone {
+  id: string;
+  name: string;
+  zipCodes: string[];
+  fleetType?: FleetType;
+  shippingCost?: number;
+  promisedHours?: number;
+  options?: DeliveryOption[];
+}
+
+// Acepta zonas con la forma vieja (por si quedó algún dato sin migrar) y
+// devuelve siempre la forma nueva.
+export function normalizeDeliveryZone(zone: LegacyDeliveryZone): DeliveryZone {
+  const options: DeliveryOption[] = zone.options?.length
+    ? zone.options
+    : zone.fleetType
+      ? [{ type: zone.fleetType, shippingCost: zone.shippingCost ?? 0, promisedHours: zone.promisedHours ?? 0 }]
+      : [];
+  return { id: zone.id, name: zone.name, zipCodes: zone.zipCodes ?? [], options };
+}
+
+export function normalizeDeliveryZones(zones: unknown): DeliveryZone[] {
+  return Array.isArray(zones) ? zones.map((z) => normalizeDeliveryZone(z as LegacyDeliveryZone)) : [];
+}
+
+export function normalizePostalCode(value: string | null | undefined): string {
+  return (value ?? '').trim().toUpperCase();
 }
 
 // Resuelve la zona de entrega para un código postal dado. Match exacto sobre
@@ -48,12 +88,16 @@ export interface DeliveryZone {
 // Si la empresa no configuró zonas, o el código postal no matchea ninguna,
 // devuelve null: el checkout no bloquea, solo no puede cotizar el envío.
 export function resolveDeliveryZone(
-  zones: DeliveryZone[] | null | undefined,
+  zones: unknown,
   postalCode: string | null | undefined,
 ): DeliveryZone | null {
-  if (!zones?.length || !postalCode) return null;
-  const normalized = postalCode.trim().toUpperCase();
-  return zones.find((zone) => zone.zipCodes.some((zip) => zip.trim().toUpperCase() === normalized)) ?? null;
+  const normalized = normalizePostalCode(postalCode);
+  if (!normalized) return null;
+  return (
+    normalizeDeliveryZones(zones).find((zone) =>
+      zone.zipCodes.some((zip) => normalizePostalCode(zip) === normalized),
+    ) ?? null
+  );
 }
 
 @Entity('companies')
@@ -108,6 +152,12 @@ export class Company {
   // Derivado de deliveryZones: lista plana de códigos postales cubiertos, para
   // los componentes que solo necesitan "cuántas zonas cubre" (StoreCard ETA
   // placeholder). No se persiste.
+  // Ver ADR-028: cualquier zona con la forma vieja se lee con la nueva.
+  @AfterLoad()
+  normalizeZonesAfterLoad() {
+    if (this.deliveryZones) this.deliveryZones = normalizeDeliveryZones(this.deliveryZones);
+  }
+
   get coverageZones(): string[] {
     return (this.deliveryZones ?? []).flatMap((z) => z.zipCodes);
   }

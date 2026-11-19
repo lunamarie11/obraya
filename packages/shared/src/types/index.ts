@@ -21,16 +21,27 @@ export interface Company {
 
 export type FleetType = 'propia' | 'tercerizada' | 'retiro_local';
 
-// Zona de entrega configurada por el fabricante (ver ADR-012), con costo y
-// tiempo prometido de envío. Reemplaza al viejo `coverageZones: string[]`.
+// Opción de envío de una zona (ver ADR-028). El comprador elige una.
+export interface DeliveryOption {
+  type: FleetType;
+  shippingCost: number; // centavos de ARS
+  promisedHours: number;
+  // Solo retiro_local
+  pickupAddress?: string | null;
+  pickupHours?: string | null;
+}
+
+// Zona de entrega configurada por el fabricante (ADR-012, ADR-028): códigos
+// postales + una o varias opciones de envío.
 export interface DeliveryZone {
   id: string;
   name: string;
   zipCodes: string[];
-  promisedHours: number;
-  fleetType: FleetType;
-  shippingCost: number; // centavos de ARS
+  options: DeliveryOption[];
 }
+
+// Vehículos de repartidores (ADR-028: capacidad por vehículo).
+export type VehicleType = 'APie' | 'Bicicleta' | 'Moto' | 'Auto' | 'Camioneta' | 'Camion';
 
 export interface CompanyUser {
   id: string;
@@ -119,7 +130,15 @@ export interface PublicCompany {
 
 // Cotización de envío pública (ver ADR-012, GET /public/companies/:id/shipping-quote).
 export type ShippingQuote =
-  | { available: true; zoneName: string; promisedHours: number; fleetType: FleetType; shippingCost: number }
+  | {
+      available: true;
+      zoneName: string;
+      options: DeliveryOption[];
+      // Primera opción, por compatibilidad (ADR-028)
+      promisedHours: number;
+      fleetType: FleetType;
+      shippingCost: number;
+    }
   | { available: false };
 
 // Reseña de un comprador sobre un pedido entregado (ver ADR-008).

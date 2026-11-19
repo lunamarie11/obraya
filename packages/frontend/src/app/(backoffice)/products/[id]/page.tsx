@@ -294,6 +294,7 @@ export default function EditProductPage() {
     subcategory: '',
     brand: '',
     unitOfMeasure: '',
+    weightKg: '',
   });
 
   const [variants, setVariants] = useState<any[]>([]);
@@ -336,6 +337,7 @@ export default function EditProductPage() {
         subcategory: product.subcategory ?? '',
         brand: product.brand ?? '',
         unitOfMeasure: product.unitOfMeasure ?? '',
+        weightKg: product.weightKg != null ? String(product.weightKg) : '',
       });
       setVariants(product.variants ?? []);
     }
@@ -360,6 +362,7 @@ export default function EditProductPage() {
       subcategory: form.subcategory || undefined,
       brand: form.brand || undefined,
       unitOfMeasure: form.unitOfMeasure || undefined,
+      weightKg: form.weightKg.trim() ? Number(form.weightKg.replace(',', '.')) : null,
       variants: variants.length > 0 ? variants.map(({ id: _id, ...v }) => v) : undefined,
     });
   };
@@ -568,6 +571,19 @@ export default function EditProductPage() {
                   </button>
                 ))}
               </div>
+            </div>
+            {/* ADR-028: el peso define qué repartidores pueden llevar el pedido */}
+            <div>
+              <label className="label">Peso por unidad (kg)</label>
+              <input
+                type="number" min="0" step="0.001" className="input w-full max-w-xs"
+                placeholder="Ej: 50"
+                value={form.weightKg}
+                onChange={(e) => setForm({ ...form, weightKg: e.target.value })}
+              />
+              <p className="text-xs text-slate-500 mt-1">
+                Se usa para asignar el pedido a un repartidor con vehículo adecuado (una bici no lleva 3 bolsas de cemento). Si no lo cargás, el pedido se trata como grande.
+              </p>
             </div>
           </div>
 

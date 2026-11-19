@@ -200,6 +200,16 @@ export class ProductsService {
 
   // Convierte un string de precio en ARS (admite "1234.56" o "1234,56") a
   // centavos (int). Devuelve null si el valor esta vacio o no es numerico.
+  // Peso en kg desde el import: acepta "50", "50,5" o "1.250,5". Vacío o
+  // inválido → null (sin peso).
+  private parseWeightKg(raw: string | undefined): number | null {
+    const value = (raw ?? '').trim();
+    if (!value) return null;
+    const normalized = value.includes(',') ? value.replace(/\./g, '').replace(',', '.') : value;
+    const parsed = Number(normalized);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed * 1000) / 1000 : null;
+  }
+
   private parsePriceToCents(raw: string): number | null {
     const value = raw.trim();
     if (!value) return null;
@@ -251,6 +261,7 @@ export class ProductsService {
             category: row.category || existing.category,
             brand: row.brand || existing.brand,
             unitOfMeasure: row.unit_of_measure || existing.unitOfMeasure,
+            weightKg: this.parseWeightKg(row.weight_kg) ?? existing.weightKg,
           });
           product = existing;
           results.updated++;
@@ -265,6 +276,7 @@ export class ProductsService {
               subcategory: row.subcategory || undefined,
               brand: row.brand || undefined,
               unitOfMeasure: row.unit_of_measure || undefined,
+              weightKg: this.parseWeightKg(row.weight_kg),
             }),
           );
           results.created++;

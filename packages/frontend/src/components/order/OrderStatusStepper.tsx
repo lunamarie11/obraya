@@ -14,7 +14,14 @@ const STEPS: { key: OrderStatus; label: string }[] = [
   { key: 'Entregado', label: 'Entregado' },
 ];
 
-export function OrderStatusStepper({ status }: { status: OrderStatus }) {
+// ADR-028: con retiro en el local, "Despachado" significa "Listo para
+// retirar" y "Entregado" significa "Retirado".
+const PICKUP_LABELS: Partial<Record<OrderStatus, string>> = {
+  Despachado: 'Para retirar',
+  Entregado: 'Retirado',
+};
+
+export function OrderStatusStepper({ status, pickup = false }: { status: OrderStatus; pickup?: boolean }) {
   if (status === 'Cancelado') {
     return (
       <div className="badge-cancelado inline-flex px-4 py-2 text-sm">
@@ -42,7 +49,7 @@ export function OrderStatusStepper({ status }: { status: OrderStatus }) {
                 {done ? <Check size={16} /> : i + 1}
               </div>
               <span className={clsx('text-[11px] font-semibold whitespace-nowrap', active ? 'text-orange-500' : done ? 'text-green-600' : 'text-slate-400')}>
-                {s.label}
+                {(pickup && PICKUP_LABELS[s.key]) || s.label}
               </span>
             </div>
             {i < STEPS.length - 1 && (

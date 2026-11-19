@@ -50,6 +50,11 @@ export class Product {
   technicalSheetUrl: string;
 
   // Unidad de medida (m2, m3, kg, unidad, etc.)
+  // Peso por unidad en kg (ADR-028): define qué vehículos pueden llevar el
+  // pedido. Null = sin cargar (el pedido se trata como grande).
+  @Column({ name: 'weight_kg', type: 'numeric', precision: 10, scale: 3, nullable: true, transformer: { to: (v?: number | null) => v, from: (v?: string | null) => (v == null ? null : Number(v)) } })
+  weightKg: number | null;
+
   @Column({ name: 'unit_of_measure', nullable: true, length: 30 })
   unitOfMeasure: string;
 

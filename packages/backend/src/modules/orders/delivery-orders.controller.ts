@@ -15,9 +15,9 @@ export class DeliveryOrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
   @Get('available')
-  @ApiOperation({ summary: 'Listar pedidos disponibles para reclamar (todo el marketplace)' })
-  async findAvailable() {
-    return this.ordersService.findAvailableForDelivery();
+  @ApiOperation({ summary: 'Listar pedidos disponibles para reclamar (sus zonas y su vehículo, ver ADR-028)' })
+  async findAvailable(@CurrentUser() delivery: any) {
+    return this.ordersService.findAvailableForDelivery(delivery.id);
   }
 
   @Get('mine')

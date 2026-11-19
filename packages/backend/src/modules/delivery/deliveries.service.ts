@@ -53,6 +53,20 @@ export class DeliveriesService {
     return this.deliveryRepo.findOne({ where: { id } });
   }
 
+  // Ver ADR-028.
+  async findActiveAvailable(): Promise<Delivery[]> {
+    return this.deliveryRepo.find({
+      where: { isActive: true, isAvailable: true },
+      select: ['id', 'vehicleType', 'zipCodes'],
+    });
+  }
+
+  async updateZipCodes(deliveryId: string, zipCodes: string[]): Promise<string[]> {
+    const clean = [...new Set(zipCodes.map((z) => z.trim().toUpperCase()).filter(Boolean))];
+    await this.deliveryRepo.update(deliveryId, { zipCodes: clean });
+    return clean;
+  }
+
   async updateLastLogin(deliveryId: string): Promise<void> {
     await this.deliveryRepo.update(deliveryId, { lastLoginAt: new Date() });
   }

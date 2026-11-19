@@ -21,7 +21,7 @@ function makeCompany(overrides: Partial<Company> = {}): Company {
   c.province = 'Buenos Aires';
   c.deliveryZones = [{
     id: 'zone-1', name: 'CABA', zipCodes: ['1000', '1001'],
-    promisedHours: 24, fleetType: FleetType.PROPIA, shippingCost: 0,
+    options: [{ type: FleetType.PROPIA, shippingCost: 0, promisedHours: 24 }],
   }];
   return Object.assign(c, overrides);
 }
@@ -154,8 +154,8 @@ describe('MarketplacePublicService', () => {
       mockCompanyRepo.find.mockResolvedValue([
         makeCompany({
           deliveryZones: [
-            { id: 'zone-1', name: 'CABA', zipCodes: ['1000'], promisedHours: 24, fleetType: FleetType.PROPIA, shippingCost: 0 },
-            { id: 'zone-2', name: 'GBA', zipCodes: ['1600'], promisedHours: 48, fleetType: FleetType.TERCERIZADA, shippingCost: 500 },
+            { id: 'zone-1', name: 'CABA', zipCodes: ['1000'], options: [{ type: FleetType.PROPIA, shippingCost: 0, promisedHours: 24 }] },
+            { id: 'zone-2', name: 'GBA', zipCodes: ['1600'], options: [{ type: FleetType.TERCERIZADA, shippingCost: 500, promisedHours: 48 }] },
           ],
         }),
       ]);

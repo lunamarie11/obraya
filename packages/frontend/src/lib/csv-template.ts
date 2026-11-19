@@ -17,10 +17,10 @@ export function downloadCsvTemplate(filename: string, headers: string[], rows: s
 
 export const PRODUCTS_TEMPLATE = {
   filename: 'plantilla-productos-obraya.csv',
-  headers: ['Nombre', 'SKU', 'Descripción', 'Categoría', 'Marca', 'Unidad de medida', 'Precio', 'Stock'],
+  headers: ['Nombre', 'SKU', 'Descripción', 'Categoría', 'Marca', 'Unidad de medida', 'Peso (kg)', 'Precio', 'Stock'],
   rows: [
-    ['Yeso x 1 KG', 'YES1', 'Yeso de construcción', 'Materiales', '', 'kg', '1500,00', '100'],
-    ['Pastina Blanca x 1 KG', 'PB1', '', 'Terminaciones', '', 'kg', '2300,50', '50'],
+    ['Yeso x 1 KG', 'YES1', 'Yeso de construcción', 'Materiales', '', 'kg', '1', '1500,00', '100'],
+    ['Cemento x 50 KG', 'CEM50', '', 'Cemento y Hormigón', '', 'bolsa', '50', '9800,00', '40'],
   ],
 };
 

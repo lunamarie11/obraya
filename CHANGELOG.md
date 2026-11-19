@@ -4,6 +4,35 @@ Cada cambio importante del proyecto se documenta aqui. Las decisiones arquitecto
 
 ---
 
+## [0.38.0] - 2026-11-19
+
+### Feature: envíos por zona, peso y vehículo (bugs #11 y #12 de QA del 18/11, ver ADR-028)
+
+- **Zonas con varias opciones (#12):** cada zona tiene códigos postales y una
+  o varias opciones (flota propia, tercerizada, retiro en el local), cada una
+  con costo y tiempo; el retiro lleva dirección y horario. No se puede guardar
+  una zona sin códigos postales ni sin opciones. Migración
+  `1790820000000-ShippingOptionsWeightAndDeliveryZones` convierte las zonas
+  viejas (una opción) y `Company` normaliza al leer.
+- **Checkout:** el comprador elige la opción por vendedor; el pedido guarda
+  `fleet_type`, `pickup_info`, `total_weight_kg` y `weight_incomplete`. El
+  servidor valida la opción contra la zona y toma el costo de ahí.
+- **Peso por producto:** `products.weight_kg` (alta, edición e importador con
+  la columna "Peso (kg)"). El backoffice avisa los productos sin peso.
+- **Vehículos:** nuevo tipo Camión. Capacidad: a pie 5 kg, bici 10, moto 25,
+  auto 150, camioneta 800, camión sin límite. Pedido con productos sin peso =
+  grande (auto en adelante).
+- **Quién ve cada pedido (#11):** retiro → ningún repartidor; flota propia →
+  solo repartidores internos; tercerizada → delivery independientes de esa
+  zona con vehículo suficiente (y los internos como respaldo). El claim valida
+  lo mismo que el listado. Si ningún independiente puede, el detalle del
+  pedido avisa al comercio.
+- **Delivery independientes:** eligen sus zonas en la app
+  (`GET /delivery-profile`, `PUT /delivery-profile/zones`,
+  `GET /public/delivery-areas`). Sin zonas no ven pedidos.
+- **Comprobante (#11):** mail de comprobante de compra al crear el pedido;
+  la factura AFIP (tipo, número, CAE) se muestra en "Mis pedidos" y en los
+  mails. Retiro: "Listo para retirar" en mail, push y seguimiento.
 ## [0.37.6] - 2026-11-19
 
 ### Seguridad: acceso entre empresas en /companies/:id, invitaciones SuperAdmin y precios

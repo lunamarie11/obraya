@@ -9,13 +9,21 @@ import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { clsx } from 'clsx';
 import { UserPlus, Copy, CheckCheck, Building2, CreditCard, MapPin, Plus, X, Loader2, Trash2 } from 'lucide-react';
-import type { DeliveryZone, FleetType } from '@obraya/shared';
+import type { DeliveryOption, DeliveryZone, FleetType } from '@obraya/shared';
 
-const FLEET_TYPES: { value: FleetType; label: string }[] = [
-  { value: 'propia', label: 'Flota propia' },
-  { value: 'tercerizada', label: 'Tercerizada' },
-  { value: 'retiro_local', label: 'Retiro local' },
+// Ver ADR-028: una zona puede ofrecer varias opciones a la vez.
+const FLEET_TYPES: { value: FleetType; label: string; help: string }[] = [
+  { value: 'propia', label: 'Flota propia', help: 'Lo entregan tus repartidores' },
+  { value: 'tercerizada', label: 'Tercerizada', help: 'Lo toma un repartidor independiente de ObraYa de esa zona' },
+  { value: 'retiro_local', label: 'Retiro en el local', help: 'El comprador lo retira, sin costo de envío' },
 ];
+
+// Mensaje de error de la API (class-validator devuelve un array).
+function apiError(err: any): string {
+  const msg = err?.response?.data?.message;
+  if (Array.isArray(msg)) return msg.join('. ');
+  return typeof msg === 'string' ? msg : 'No se pudieron guardar las zonas. Revisá los datos.';
+}
 
 const ROLES = [
   { value: 'Admin',        label: 'Admin',        desc: 'Acceso completo' },
@@ -322,8 +330,23 @@ function CompanyProfile({ companyId, role }: { companyId: string; role: string }
     updateProfile.mutate({ ...profile, bankingData: banking });
   };
 
+  const [zonesError, setZonesError] = useState<string | null>(null);
+
+  // Validación previa (el backend valida lo mismo): bug #11, una zona sin
+  // códigos postales nunca se aplica.
   const handleSaveZones = () => {
-    updateZones.mutate(zones);
+    for (const z of zones) {
+      const name = z.name.trim() || 'sin nombre';
+      if (!z.name.trim()) return setZonesError('Cada zona necesita un nombre.');
+      if (!z.zipCodes.length) return setZonesError(`La zona "${name}" no tiene códigos postales.`);
+      if (!z.options.length) return setZonesError(`La zona "${name}" no tiene ninguna opción de envío marcada.`);
+      const pickup = z.options.find((o) => o.type === 'retiro_local');
+      if (pickup && !pickup.pickupAddress?.trim()) {
+        return setZonesError(`En la zona "${name}" falta la dirección de retiro.`);
+      }
+    }
+    setZonesError(null);
+    updateZones.mutate(zones, { onError: (err) => setZonesError(apiError(err)) });
   };
 
   const addZone = () => {
@@ -331,9 +354,7 @@ function CompanyProfile({ companyId, role }: { companyId: string; role: string }
       id: `zone-${Date.now()}`,
       name: '',
       zipCodes: [],
-      promisedHours: 24,
-      fleetType: 'propia',
-      shippingCost: 0,
+      options: [{ type: 'propia', shippingCost: 0, promisedHours: 24 }],
     }]);
   };
 
@@ -452,7 +473,7 @@ function CompanyProfile({ companyId, role }: { companyId: string; role: string }
           </button>
         </div>
         <p className="text-xs text-slate-500">
-          Definí zonas por código postal con su costo de envío y tiempo estimado. Se usan para cotizar el envío en el checkout del comprador.
+          Definí zonas por código postal y marcá qué opciones ofrecés en cada una (podés marcar varias). En el checkout el comprador elige entre las opciones de su zona.
         </p>
 
         {zones.length === 0 && (
@@ -466,6 +487,9 @@ function CompanyProfile({ companyId, role }: { companyId: string; role: string }
         </div>
       </div>
 
+      {zonesError && (
+        <p className="text-sm text-red-600 bg-red-50 border border-red-200 rounded-xl px-4 py-2">{zonesError}</p>
+      )}
       <div className="flex justify-end">
         <button onClick={handleSaveZones} disabled={updateZones.isPending} className="btn-primary flex items-center gap-2 disabled:opacity-60">
           {updateZones.isPending && <Loader2 size={15} className="animate-spin" />}
@@ -488,7 +512,6 @@ function ZoneEditor({
   onRemove: () => void;
 }) {
   const [newZip, setNewZip] = useState('');
-  const [costInput, setCostInput] = useState(String(zone.shippingCost / 100));
 
   const addZip = () => {
     const z = newZip.trim().replace(/\D/g, '').slice(0, 8);
@@ -496,12 +519,27 @@ function ZoneEditor({
     setNewZip('');
   };
 
+  const optionOf = (type: FleetType) => zone.options.find((o) => o.type === type);
+  const toggleOption = (type: FleetType) => {
+    if (optionOf(type)) {
+      onChange({ options: zone.options.filter((o) => o.type !== type) });
+    } else {
+      const fresh: DeliveryOption =
+        type === 'retiro_local'
+          ? { type, shippingCost: 0, promisedHours: 2, pickupAddress: '', pickupHours: '' }
+          : { type, shippingCost: 0, promisedHours: 24 };
+      onChange({ options: [...zone.options, fresh] });
+    }
+  };
+  const patchOption = (type: FleetType, patch: Partial<DeliveryOption>) =>
+    onChange({ options: zone.options.map((o) => (o.type === type ? { ...o, ...patch } : o)) });
+
   return (
-    <div className="border border-slate-200 rounded-xl p-4 space-y-3 bg-slate-50/50">
+    <div className="border border-slate-200 rounded-xl p-4 space-y-4 bg-slate-50/50">
       <div className="flex items-start justify-between gap-2">
         <input
           className="input flex-1 text-sm font-semibold"
-          placeholder="Nombre de la zona (ej: CABA)"
+          placeholder="Nombre de la zona (ej: Almagro)"
           value={zone.name}
           onChange={(e) => onChange({ name: e.target.value })}
         />
@@ -510,46 +548,12 @@ function ZoneEditor({
         </button>
       </div>
 
-      <div className="grid grid-cols-3 gap-3">
-        <div>
-          <label className="label">Flota</label>
-          <select
-            className="input w-full text-sm"
-            value={zone.fleetType}
-            onChange={(e) => onChange({ fleetType: e.target.value as FleetType })}
-          >
-            {FLEET_TYPES.map((f) => (
-              <option key={f.value} value={f.value}>{f.label}</option>
-            ))}
-          </select>
-        </div>
-        <div>
-          <label className="label">Tiempo estimado (hs)</label>
-          <input
-            type="number" min={1} className="input w-full text-sm"
-            value={zone.promisedHours}
-            onChange={(e) => onChange({ promisedHours: Number(e.target.value) || 0 })}
-          />
-        </div>
-        <div>
-          <label className="label">Costo de envío ($)</label>
-          <input
-            type="number" min="0" step="0.01" className="input w-full text-sm"
-            value={costInput}
-            onChange={(e) => {
-              setCostInput(e.target.value);
-              onChange({ shippingCost: Math.round((parseFloat(e.target.value) || 0) * 100) });
-            }}
-          />
-        </div>
-      </div>
-
       <div>
-        <label className="label">Códigos postales</label>
+        <label className="label">Códigos postales <span className="text-red-400">*</span></label>
         <div className="flex gap-2">
           <input
             className="input flex-1 text-sm"
-            placeholder="Ej: 1424"
+            placeholder="Ej: 1173"
             value={newZip}
             onChange={(e) => setNewZip(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addZip(); } }}
@@ -558,7 +562,7 @@ function ZoneEditor({
             <Plus size={14} /> Agregar
           </button>
         </div>
-        {zone.zipCodes.length > 0 && (
+        {zone.zipCodes.length > 0 ? (
           <div className="flex flex-wrap gap-2 mt-2">
             {zone.zipCodes.map((z) => (
               <span key={z} className="inline-flex items-center gap-1 bg-white text-slate-700 text-xs font-mono px-2.5 py-1 rounded-full border border-slate-200">
@@ -569,7 +573,74 @@ function ZoneEditor({
               </span>
             ))}
           </div>
+        ) : (
+          <p className="text-xs text-amber-600 mt-1.5">Sin códigos postales la zona no se aplica a ningún comprador.</p>
         )}
+      </div>
+
+      <div className="space-y-2">
+        <label className="label mb-0">Opciones de envío en esta zona</label>
+        {FLEET_TYPES.map((f) => {
+          const opt = optionOf(f.value);
+          return (
+            <div key={f.value} className={clsx('rounded-xl border p-3', opt ? 'border-orange-200 bg-white' : 'border-slate-200 bg-transparent')}>
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input type="checkbox" className="mt-0.5 accent-orange-500" checked={!!opt} onChange={() => toggleOption(f.value)} />
+                <span>
+                  <span className="text-sm font-semibold text-slate-800">{f.label}</span>
+                  <span className="block text-xs text-slate-500">{f.help}</span>
+                </span>
+              </label>
+              {opt && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3 pl-6">
+                  {f.value !== 'retiro_local' && (
+                    <div>
+                      <label className="block text-xs text-slate-500 mb-1">Costo de envío ($)</label>
+                      <input
+                        type="number" min="0" step="0.01" className="input w-full text-sm"
+                        defaultValue={opt.shippingCost ? String(opt.shippingCost / 100) : ''}
+                        placeholder="0"
+                        onChange={(e) => patchOption(f.value, { shippingCost: Math.round((parseFloat(e.target.value) || 0) * 100) })}
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-xs text-slate-500 mb-1">
+                      {f.value === 'retiro_local' ? 'Listo para retirar en (hs)' : 'Tiempo de entrega (hs)'}
+                    </label>
+                    <input
+                      type="number" min={0} className="input w-full text-sm"
+                      value={opt.promisedHours}
+                      onChange={(e) => patchOption(f.value, { promisedHours: Number(e.target.value) || 0 })}
+                    />
+                  </div>
+                  {f.value === 'retiro_local' && (
+                    <>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs text-slate-500 mb-1">Dirección de retiro <span className="text-red-400">*</span></label>
+                        <input
+                          className="input w-full text-sm"
+                          placeholder="Ej: Av. Corrientes 1234, CABA"
+                          value={opt.pickupAddress ?? ''}
+                          onChange={(e) => patchOption(f.value, { pickupAddress: e.target.value })}
+                        />
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs text-slate-500 mb-1">Días y horario</label>
+                        <input
+                          className="input w-full text-sm"
+                          placeholder="Ej: Lun a Vie de 8 a 17, Sáb de 8 a 12"
+                          value={opt.pickupHours ?? ''}
+                          onChange={(e) => patchOption(f.value, { pickupHours: e.target.value })}
+                        />
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

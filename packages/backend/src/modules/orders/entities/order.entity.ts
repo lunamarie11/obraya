@@ -9,7 +9,7 @@ import {
   JoinColumn,
   Index,
 } from 'typeorm';
-import { Company } from '../../users/entities/company.entity';
+import { Company, FleetType } from '../../users/entities/company.entity';
 import { OrderItem } from './order-item.entity';
 import { OrderMessage } from './order-message.entity';
 
@@ -109,6 +109,23 @@ export class Order {
 
   @Column({ name: 'shipping_zone_name', nullable: true, length: 100 })
   shippingZoneName: string;
+
+  // Ver ADR-028: opción de envío que eligió el comprador. NULL = pedido
+  // anterior a ADR-028, se trata como tercerizada.
+  @Column({ name: 'fleet_type', type: 'varchar', length: 20, nullable: true })
+  fleetType: FleetType | null;
+
+  // Snapshot de dónde/cuándo retirar (solo retiro_local).
+  @Column({ name: 'pickup_info', type: 'jsonb', nullable: true })
+  pickupInfo: { address?: string | null; hours?: string | null } | null;
+
+  // Peso total (Σ peso × cantidad). weightIncomplete = algún producto sin
+  // peso cargado → el pedido se trata como grande.
+  @Column({ name: 'total_weight_kg', type: 'numeric', precision: 12, scale: 3, nullable: true, transformer: { to: (v?: number | null) => v, from: (v?: string | null) => (v == null ? null : Number(v)) } })
+  totalWeightKg: number | null;
+
+  @Column({ name: 'weight_incomplete', default: false })
+  weightIncomplete: boolean;
 
   @Column({ length: 3, default: 'ARS' })
   currency: string;

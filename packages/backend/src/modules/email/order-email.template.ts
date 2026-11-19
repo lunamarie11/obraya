@@ -1,4 +1,5 @@
 import { OrderStatus } from '../orders/entities/order.entity';
+import { FleetType } from '../users/entities/company.entity';
 
 // Bug #10 (QA 18/11/2026): los mails de estado del pedido eran texto plano con
 // solo el número de pedido, sin acentos (Gmail ofrecía "Traducir al
@@ -17,6 +18,11 @@ export interface OrderEmailData {
   deliveryAddress?: { street?: string; city?: string; province?: string; postalCode?: string } | null;
   date: Date;
   rejectionReason?: string | null;
+  // ADR-028
+  fleetType?: FleetType | null;
+  pickupInfo?: { address?: string | null; hours?: string | null } | null;
+  paymentMethod?: string | null;
+  invoice?: { type?: string | null; number?: string | null; cae?: string | null } | null;
 }
 
 export interface OrderEmailContext {
@@ -91,7 +97,24 @@ function itemsTable(data: OrderEmailData): string {
     </table>`;
 }
 
+const PAYMENT_LABELS: Record<string, string> = {
+  Efectivo: 'Efectivo',
+  Transferencia: 'Transferencia bancaria',
+  MercadoPago: 'Mercado Pago',
+};
+
+function isPickup(data: OrderEmailData): boolean {
+  return data.fleetType === FleetType.RETIRO_LOCAL;
+}
+
+function pickupLine(data: OrderEmailData): string {
+  const address = data.pickupInfo?.address ? escapeHtml(data.pickupInfo.address) : 'en el local del vendedor';
+  const hours = data.pickupInfo?.hours ? ` (${escapeHtml(data.pickupInfo.hours)})` : '';
+  return `Retiro: ${address}${hours}`;
+}
+
 function deliveryLine(data: OrderEmailData): string {
+  if (isPickup(data)) return pickupLine(data);
   const a = data.deliveryAddress;
   if (!a || !a.street) return 'Retiro en el local del vendedor';
   return [a.street, a.city, a.province, a.postalCode ? `CP ${a.postalCode}` : '']
@@ -113,6 +136,13 @@ function statusCopy(data: OrderEmailData): StatusCopy | null {
   const when = formatDateTime(data.date);
 
   switch (data.status) {
+    // ADR-028 / bug #11: comprobante de compra al confirmar el pedido.
+    case OrderStatus.NUEVO:
+      return {
+        subject: `Recibimos tu pedido ${data.orderNumber} — comprobante de compra`,
+        title: '¡Recibimos tu pedido!',
+        intro: `Tu pedido ${num} a ${seller} quedó registrado el ${when}. Este mail es tu comprobante de compra. Te avisamos cuando el vendedor lo acepte.`,
+      };
     case OrderStatus.ACEPTADO:
       return {
         subject: `${sellerPlain} aceptó tu pedido ${data.orderNumber}`,
@@ -126,6 +156,13 @@ function statusCopy(data: OrderEmailData): StatusCopy | null {
         intro: `${seller} está preparando tu pedido ${num}.`,
       };
     case OrderStatus.DESPACHADO:
+      if (isPickup(data)) {
+        return {
+          subject: `Tu pedido de ${sellerPlain} está listo para retirar`,
+          title: '¡Tu pedido está listo para retirar!',
+          intro: `Tu pedido ${num} ya está listo. ${pickupLine(data)}.`,
+        };
+      }
       return {
         subject: `Tu pedido de ${sellerPlain} está en camino`,
         title: '¡Tu pedido está en camino!',
@@ -206,6 +243,16 @@ export function renderOrderStatusEmail(
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:16px 0 4px;">
             <tr><td style="padding:3px 0;color:#64748b;font-size:13px;width:110px;">Vendido por</td><td style="padding:3px 0;color:#0f172a;font-size:13px;">${escapeHtml(data.companyName ?? '—')}</td></tr>
             <tr><td style="padding:3px 0;color:#64748b;font-size:13px;">Entrega</td><td style="padding:3px 0;color:#0f172a;font-size:13px;">${deliveryLine(data)}</td></tr>
+            ${
+              data.paymentMethod
+                ? `<tr><td style="padding:3px 0;color:#64748b;font-size:13px;">Pago</td><td style="padding:3px 0;color:#0f172a;font-size:13px;">${escapeHtml(PAYMENT_LABELS[data.paymentMethod] ?? data.paymentMethod)}</td></tr>`
+                : ''
+            }
+            ${
+              data.invoice?.number
+                ? `<tr><td style="padding:3px 0;color:#64748b;font-size:13px;">Factura</td><td style="padding:3px 0;color:#0f172a;font-size:13px;">${escapeHtml(data.invoice.type ?? '')} N° ${escapeHtml(data.invoice.number)}${data.invoice.cae ? ` · CAE ${escapeHtml(data.invoice.cae)}` : ''}</td></tr>`
+                : ''
+            }
           </table>`
               : ''
           }

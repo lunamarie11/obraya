@@ -4,15 +4,9 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Eye, EyeOff, Bike } from 'lucide-react';
-import { deliveryRegister, VehicleType } from '@/lib/delivery-auth';
+import { deliveryRegister, VehicleType, VEHICLE_LABELS, capacityLabel } from '@/lib/delivery-auth';
 
-const VEHICLE_LABELS: Record<VehicleType, string> = {
-  [VehicleType.MOTO]: 'Moto',
-  [VehicleType.AUTO]: 'Auto',
-  [VehicleType.CAMIONETA]: 'Camioneta',
-  [VehicleType.BICICLETA]: 'Bicicleta',
-  [VehicleType.A_PIE]: 'A pie',
-};
+
 
 export default function DeliveryRegisterPage() {
   const router = useRouter();
@@ -133,10 +127,11 @@ export default function DeliveryRegisterPage() {
               >
                 {Object.values(VehicleType).map((vt) => (
                   <option key={vt} value={vt}>
-                    {VEHICLE_LABELS[vt]}
+                    {VEHICLE_LABELS[vt]} ({capacityLabel(vt)})
                   </option>
                 ))}
               </select>
+              <p className="text-xs text-slate-400 mt-1.5">Te mostramos solo los pedidos que tu vehículo puede llevar.</p>
             </div>
 
             {vehicleType !== VehicleType.BICICLETA && vehicleType !== VehicleType.A_PIE && (

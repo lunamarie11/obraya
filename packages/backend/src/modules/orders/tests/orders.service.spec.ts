@@ -18,6 +18,8 @@ import { LogisticsService } from '../../logistics/logistics.service';
 import { Company, FleetType } from '../../users/entities/company.entity';
 import { Product } from '../../products/entities/product.entity';
 import { PricesService } from '../../prices/prices.service';
+import { DeliveriesService } from '../../delivery/deliveries.service';
+import { VehicleType } from '../../logistics/entities/driver.entity';
 import { UserRole } from '../../users/entities/company-user.entity';
 
 function makeOrder(overrides: Partial<Order> = {}): Order {
@@ -88,6 +90,7 @@ const mockAfipService = {
 // DriversService.isAvailable() sin fila en la tabla drivers.
 const mockDriversService = {
   isAvailable: jest.fn().mockResolvedValue(true),
+  getProfile: jest.fn().mockResolvedValue({ vehicleType: null }),
 };
 
 // Ver ADR-027: GoogleMapsService deshabilitado por default en los tests
@@ -112,6 +115,11 @@ const mockProductRepo = {
 
 const mockPricesService = {
   resolve: jest.fn(),
+};
+
+const mockDeliveriesService = {
+  findById: jest.fn().mockResolvedValue(null),
+  findActiveAvailable: jest.fn().mockResolvedValue([]),
 };
 
 // DataSource mock que ejecuta el callback con repos mockeados
@@ -146,6 +154,7 @@ describe('OrdersService', () => {
         { provide: getRepositoryToken(Company), useValue: mockCompanyRepo },
         { provide: getRepositoryToken(Product), useValue: mockProductRepo },
         { provide: PricesService, useValue: mockPricesService },
+        { provide: DeliveriesService, useValue: mockDeliveriesService },
         { provide: DataSource, useValue: mockDataSource },
         { provide: StockService, useValue: mockStockService },
         { provide: PaymentsService, useValue: mockPaymentsService },
@@ -185,7 +194,7 @@ describe('OrdersService', () => {
       mockCompanyRepo.findOne.mockResolvedValueOnce({
         deliveryZones: [{
           id: 'zone-1', name: 'CABA', zipCodes: ['1000'],
-          promisedHours: 24, fleetType: FleetType.PROPIA, shippingCost: 5000,
+          options: [{ type: FleetType.PROPIA, shippingCost: 5000, promisedHours: 24 }],
         }],
       });
 
@@ -200,7 +209,7 @@ describe('OrdersService', () => {
       mockCompanyRepo.findOne.mockResolvedValueOnce({
         deliveryZones: [{
           id: 'zone-1', name: 'CABA', zipCodes: ['9999'],
-          promisedHours: 24, fleetType: FleetType.PROPIA, shippingCost: 5000,
+          options: [{ type: FleetType.PROPIA, shippingCost: 5000, promisedHours: 24 }],
         }],
       });
 
@@ -263,7 +272,7 @@ describe('OrdersService', () => {
       mockCompanyRepo.findOne.mockResolvedValueOnce({
         deliveryZones: [{
           id: 'zone-1', name: 'CABA', zipCodes: ['1000'],
-          promisedHours: 24, fleetType: FleetType.PROPIA, shippingCost: 5000,
+          options: [{ type: FleetType.PROPIA, shippingCost: 5000, promisedHours: 24 }],
         }],
         platformCommissionPercent: 4,
       });
@@ -402,7 +411,7 @@ describe('OrdersService', () => {
       await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Repartidor');
       await flush();
 
-      expect(mockNotificationsService.notifyOrderStatus).toHaveBeenCalledWith('tok', 'OBY-TEST-001', OrderStatus.ENTREGADO);
+      expect(mockNotificationsService.notifyOrderStatus).toHaveBeenCalledWith('tok', 'OBY-TEST-001', OrderStatus.ENTREGADO, { pickup: false });
       expect(mockEmailService.sendOrderStatusEmail).toHaveBeenCalledWith(
         'juan@test.com',
         expect.objectContaining({ status: OrderStatus.ENTREGADO }),
@@ -494,6 +503,181 @@ describe('OrdersService', () => {
       mockPricesService.resolve.mockResolvedValueOnce({ finalPrice: 5000, discountPercent: 0 });
       const order: any = await service.createForBuyer('buyer-1', { ...baseDto, items: [{ productId: 'prod-1', variantId: 'var-1', productName: 'x', quantity: 1, unitPrice: 1 }] });
       expect(order.items[0]).toEqual(expect.objectContaining({ productName: 'Cemento x 50 KG - Pallet', productSku: 'CEM50-P' }));
+    });
+  });
+
+  describe('ADR-028 — opciones de envío, peso y vehículo', () => {
+    const zoneCompany = {
+      id: 'company-uuid-1',
+      deliveryZones: [{
+        id: 'z1', name: 'Almagro', zipCodes: ['1173'],
+        options: [
+          { type: FleetType.TERCERIZADA, shippingCost: 80000, promisedHours: 24 },
+          { type: FleetType.RETIRO_LOCAL, shippingCost: 0, promisedHours: 2, pickupAddress: 'Av. Corrientes 1234', pickupHours: 'Lun a Vie 8 a 17' },
+        ],
+      }],
+    };
+    const dto = (extra: any = {}) => ({
+      companyId: 'company-uuid-1',
+      buyerName: 'Juan', buyerEmail: 'j@t.com',
+      deliveryAddress: { street: 'X 1', city: 'CABA', province: 'BA', postalCode: '1173' },
+      items: [{ productId: 'cem', productName: 'Cemento', quantity: 3, unitPrice: 1000 }],
+      ...extra,
+    });
+
+    beforeEach(() => {
+      mockOrderRepo.create.mockImplementation((data) => data);
+      mockOrderRepo.save.mockImplementation(async (e) => ({ id: 'order-new', ...e }));
+    });
+
+    it('create: guarda la opción elegida, cobra su costo y calcula el peso (3 × 50 kg = 150)', async () => {
+      mockCompanyRepo.findOne.mockResolvedValueOnce(zoneCompany);
+      mockProductRepo.find.mockResolvedValueOnce([{ id: 'cem', weightKg: 50 }]);
+      const order: any = await service.create('company-uuid-1', 'b1', dto({ fleetType: FleetType.TERCERIZADA }) as any);
+      expect(order.fleetType).toBe(FleetType.TERCERIZADA);
+      expect(order.shippingCost).toBe(80000);
+      expect(order.totalAmount).toBe(3000 + 80000);
+      expect(order.totalWeightKg).toBe(150);
+      expect(order.weightIncomplete).toBe(false);
+      expect(order.pickupInfo).toBeNull();
+    });
+
+    it('create: retiro guarda dirección y horario y no cobra envío', async () => {
+      mockCompanyRepo.findOne.mockResolvedValueOnce(zoneCompany);
+      const order: any = await service.create('company-uuid-1', 'b1', dto({ fleetType: FleetType.RETIRO_LOCAL }) as any);
+      expect(order.shippingCost).toBe(0);
+      expect(order.pickupInfo).toEqual({ address: 'Av. Corrientes 1234', hours: 'Lun a Vie 8 a 17' });
+    });
+
+    it('create: opción que la zona no ofrece → BadRequest', async () => {
+      mockCompanyRepo.findOne.mockResolvedValueOnce(zoneCompany);
+      await expect(service.create('company-uuid-1', 'b1', dto({ fleetType: FleetType.PROPIA }) as any)).rejects.toThrow(BadRequestException);
+    });
+
+    it('create: zona con varias opciones y sin elegir → BadRequest', async () => {
+      mockCompanyRepo.findOne.mockResolvedValueOnce(zoneCompany);
+      await expect(service.create('company-uuid-1', 'b1', dto() as any)).rejects.toThrow('Elegí una opción de envío');
+    });
+
+    it('create: producto sin peso → weightIncomplete', async () => {
+      mockCompanyRepo.findOne.mockResolvedValueOnce(zoneCompany);
+      mockProductRepo.find.mockResolvedValueOnce([{ id: 'cem', weightKg: null }]);
+      const order: any = await service.create('company-uuid-1', 'b1', dto({ fleetType: FleetType.TERCERIZADA }) as any);
+      expect(order.weightIncomplete).toBe(true);
+    });
+
+    describe('delivery independiente', () => {
+      const despachado = (extra: any = {}) => makeOrder({
+        status: OrderStatus.DESPACHADO,
+        fleetType: FleetType.TERCERIZADA,
+        deliveryAddress: { street: 'X', city: 'CABA', province: 'BA', postalCode: '1173' },
+        totalWeightKg: 150,
+        weightIncomplete: false,
+        ...extra,
+      });
+      const qb: any = {
+        leftJoinAndSelect: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        orderBy: jest.fn().mockReturnThis(),
+        getMany: jest.fn(),
+      };
+      beforeEach(() => {
+        mockOrderRepo.createQueryBuilder.mockReturnValue(qb);
+      });
+      afterEach(() => {
+        mockOrderRepo.createQueryBuilder.mockReturnThis();
+      });
+
+      it('ve solo pedidos de sus zonas que su vehículo puede llevar', async () => {
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.AUTO, zipCodes: ['1173'] });
+        qb.getMany.mockResolvedValueOnce([
+          despachado({ id: 'ok' }),
+          despachado({ id: 'otra-zona', deliveryAddress: { postalCode: '1600' } }),
+          despachado({ id: 'muy-pesado', totalWeightKg: 400 }),
+        ]);
+        const res = await service.findAvailableForDelivery('d1');
+        expect(res.map((o) => o.id)).toEqual(['ok']);
+      });
+
+      it('bicicleta no ve 3 bolsas de cemento (150 kg)', async () => {
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.BICICLETA, zipCodes: ['1173'] });
+        qb.getMany.mockResolvedValueOnce([despachado()]);
+        expect(await service.findAvailableForDelivery('d1')).toEqual([]);
+      });
+
+      it('moto no ve un pedido liviano pero con productos sin peso (se trata como grande)', async () => {
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.MOTO, zipCodes: ['1173'] });
+        qb.getMany.mockResolvedValueOnce([despachado({ totalWeightKg: 2, weightIncomplete: true })]);
+        expect(await service.findAvailableForDelivery('d1')).toEqual([]);
+      });
+
+      it('sin zonas cargadas no ve nada', async () => {
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.CAMION, zipCodes: [] });
+        expect(await service.findAvailableForDelivery('d1')).toEqual([]);
+        expect(qb.getMany).not.toHaveBeenCalled();
+      });
+
+      it('el claim valida las mismas reglas: flota propia → Forbidden', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(despachado({ fleetType: FleetType.PROPIA }));
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.CAMION, zipCodes: ['1173'] });
+        await expect(service.claimOrderForDelivery('order-uuid-1', 'd1')).rejects.toThrow(ForbiddenException);
+        expect(mockOrderRepo.execute).not.toHaveBeenCalled();
+      });
+
+      it('el claim valida vehículo: moto con 150 kg → Forbidden', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(despachado());
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.MOTO, zipCodes: ['1173'] });
+        await expect(service.claimOrderForDelivery('order-uuid-1', 'd1')).rejects.toThrow('Tu vehículo no puede llevar este pedido');
+      });
+
+      it('pedido anterior a ADR-028 (fleetType null) se trata como tercerizada', async () => {
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.CAMIONETA, zipCodes: ['1173'] });
+        qb.getMany.mockResolvedValueOnce([despachado({ fleetType: null })]);
+        expect(await service.findAvailableForDelivery('d1')).toHaveLength(1);
+      });
+    });
+
+    describe('repartidor interno', () => {
+      it('no puede reclamar un pedido con retiro', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.DESPACHADO, fleetType: FleetType.RETIRO_LOCAL }));
+        await expect(service.claimOrder('order-uuid-1', 'company-uuid-1', 'u1')).rejects.toThrow(BadRequestException);
+      });
+
+      it('en bicicleta no puede reclamar 150 kg', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.DESPACHADO, fleetType: FleetType.PROPIA, totalWeightKg: 150 }));
+        mockDriversService.getProfile.mockResolvedValueOnce({ vehicleType: VehicleType.BICICLETA });
+        await expect(service.claimOrder('order-uuid-1', 'company-uuid-1', 'u1')).rejects.toThrow(ForbiddenException);
+      });
+
+      it('sin vehículo cargado puede reclamar (decide el comercio)', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.DESPACHADO, fleetType: FleetType.PROPIA, totalWeightKg: 900 }));
+        mockOrderRepo.execute.mockResolvedValueOnce({ affected: 1 });
+        mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.DESPACHADO }));
+        await expect(service.claimOrder('order-uuid-1', 'company-uuid-1', 'u1')).resolves.toBeDefined();
+      });
+    });
+
+    describe('aviso al comercio', () => {
+      it('pedido tercerizado sin ningún delivery que pueda llevarlo → deliveryWarning', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({
+          status: OrderStatus.DESPACHADO, fleetType: FleetType.TERCERIZADA, totalWeightKg: 150,
+          deliveryAddress: { postalCode: '1173' } as any,
+        }));
+        mockDeliveriesService.findActiveAvailable.mockResolvedValueOnce([{ vehicleType: VehicleType.MOTO, zipCodes: ['1173'] }]);
+        const order: any = await service.findOne('order-uuid-1', 'company-uuid-1');
+        expect(order.deliveryWarning).toContain('flota propia');
+      });
+
+      it('con un delivery que puede → sin aviso', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({
+          status: OrderStatus.DESPACHADO, fleetType: FleetType.TERCERIZADA, totalWeightKg: 150,
+          deliveryAddress: { postalCode: '1173' } as any,
+        }));
+        mockDeliveriesService.findActiveAvailable.mockResolvedValueOnce([{ vehicleType: VehicleType.CAMIONETA, zipCodes: ['1173'] }]);
+        const order: any = await service.findOne('order-uuid-1', 'company-uuid-1');
+        expect(order.deliveryWarning).toBeNull();
+      });
     });
   });
 
@@ -636,6 +820,7 @@ describe('OrdersService', () => {
   describe('claimOrder() — reclamo atómico de un pedido (ver ADR-017)', () => {
     it('reclama un pedido Despachado sin asignar', async () => {
       mockOrderRepo.execute.mockResolvedValueOnce({ affected: 1 });
+      mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.DESPACHADO })); // chequeo previo (ADR-028)
       mockOrderRepo.findOne.mockResolvedValueOnce(
         makeOrder({ status: OrderStatus.DESPACHADO, assignedDriverId: 'driver-1' }),
       );
@@ -646,6 +831,7 @@ describe('OrdersService', () => {
 
     it('el UPDATE no afecta filas porque ya lo tomó otro: ConflictException', async () => {
       mockOrderRepo.execute.mockResolvedValueOnce({ affected: 0 });
+      mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.DESPACHADO })); // chequeo previo (ADR-028)
       mockOrderRepo.findOne.mockResolvedValueOnce(
         makeOrder({ status: OrderStatus.DESPACHADO, assignedDriverId: 'driver-2' }),
       );

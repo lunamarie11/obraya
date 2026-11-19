@@ -67,7 +67,7 @@ function OrderConfirmationContent() {
                   <p className="text-xs font-semibold text-slate-400 uppercase tracking-wide mb-4">
                     Seguimiento · Pedido #{order.orderNumber}
                   </p>
-                  <OrderStatusStepper status={order.status} />
+                  <OrderStatusStepper status={order.status} pickup={(order as any).fleetType === 'retiro_local'} />
                 </div>
               ))
             ) : (

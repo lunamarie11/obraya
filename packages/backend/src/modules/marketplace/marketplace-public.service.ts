@@ -1,7 +1,14 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThanOrEqual, Like, MoreThanOrEqual, Repository } from 'typeorm';
-import { Company, CompanyStatus, resolveDeliveryZone } from '../users/entities/company.entity';
+import {
+  Company,
+  CompanyStatus,
+  FleetType,
+  normalizeDeliveryZones,
+  normalizePostalCode,
+  resolveDeliveryZone,
+} from '../users/entities/company.entity';
 import { Product } from '../products/entities/product.entity';
 import { Stock } from '../stock/entities/stock.entity';
 import { PricesService } from '../prices/prices.service';
@@ -37,8 +44,11 @@ export class MarketplacePublicService {
   ) {}
 
   private toPublicCompany(company: Company, aggregate?: ReviewAggregate) {
-    const promisedHours = (company.deliveryZones ?? [])
-      .map((zone) => zone.promisedHours)
+    // Ver ADR-028: tiempos de las opciones con envío (el retiro no es entrega).
+    const promisedHours = normalizeDeliveryZones(company.deliveryZones)
+      .flatMap((zone) => zone.options)
+      .filter((option) => option.type !== FleetType.RETIRO_LOCAL)
+      .map((option) => option.promisedHours)
       .filter((hours) => Number.isFinite(hours));
 
     return {
@@ -89,15 +99,50 @@ export class MarketplacePublicService {
     if (!company) throw new NotFoundException('Empresa no encontrada');
 
     const zone = resolveDeliveryZone(company.deliveryZones, postalCode);
-    if (!zone) return { available: false as const };
+    if (!zone || !zone.options.length) return { available: false as const };
 
+    // Ver ADR-028: el comprador elige entre las opciones de su zona.
+    // promisedHours/fleetType/shippingCost (primera opción) quedan por
+    // compatibilidad con clientes viejos durante el deploy.
+    const first = zone.options[0];
     return {
       available: true as const,
       zoneName: zone.name,
-      promisedHours: zone.promisedHours,
-      fleetType: zone.fleetType,
-      shippingCost: zone.shippingCost,
+      options: zone.options.map((o) => ({
+        type: o.type,
+        shippingCost: o.shippingCost,
+        promisedHours: o.promisedHours,
+        pickupAddress: o.type === FleetType.RETIRO_LOCAL ? o.pickupAddress ?? null : null,
+        pickupHours: o.type === FleetType.RETIRO_LOCAL ? o.pickupHours ?? null : null,
+      })),
+      promisedHours: first.promisedHours,
+      fleetType: first.type,
+      shippingCost: first.shippingCost,
     };
+  }
+
+  // Ver ADR-028: zonas en las que un delivery independiente puede elegir
+  // trabajar = las zonas con envío tercerizado de los comercios activos,
+  // agrupadas por nombre (dos comercios pueden tener "Almagro").
+  async getDeliveryAreas(): Promise<Array<{ name: string; zipCodes: string[] }>> {
+    const companies = await this.companyRepo.find({
+      where: { status: CompanyStatus.ACTIVE },
+      select: ['id', 'deliveryZones'],
+    });
+    const byName = new Map<string, Set<string>>();
+    for (const company of companies) {
+      for (const zone of normalizeDeliveryZones(company.deliveryZones)) {
+        if (!zone.options.some((o) => o.type === FleetType.TERCERIZADA)) continue;
+        const key = zone.name.trim();
+        const set = byName.get(key) ?? new Set<string>();
+        zone.zipCodes.forEach((z) => set.add(normalizePostalCode(z)));
+        byName.set(key, set);
+      }
+    }
+    return [...byName.entries()]
+      .map(([name, zips]) => ({ name, zipCodes: [...zips].filter(Boolean).sort() }))
+      .filter((a) => a.zipCodes.length)
+      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
   }
 
   // Banners dinámicos del home (backlog #5 marketplace-comprador.md): en vez de

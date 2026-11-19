@@ -33,6 +33,13 @@ const SPANISH_HEADER_ALIASES: Record<string, string> = {
   'precio final': 'price',
   'precio unitario': 'price',
   'precio con iva': 'price',
+  // ADR-028: peso por unidad
+  peso: 'weight_kg',
+  'peso (kg)': 'weight_kg',
+  'peso kg': 'weight_kg',
+  'peso en kg': 'weight_kg',
+  'peso unitario': 'weight_kg',
+  weight: 'weight_kg',
   existencia: 'quantity',
   unidades: 'quantity',
   'codigo de producto': 'sku',

@@ -6,6 +6,31 @@ export enum VehicleType {
   CAMIONETA = 'Camioneta',
   BICICLETA = 'Bicicleta',
   A_PIE = 'APie',
+  CAMION = 'Camion', // ADR-028
+}
+
+// ADR-028: capacidad por vehículo en kg (igual que backend logistics/vehicle-capacity.ts).
+export const VEHICLE_CAPACITY_KG: Record<VehicleType, number> = {
+  [VehicleType.A_PIE]: 5,
+  [VehicleType.BICICLETA]: 10,
+  [VehicleType.MOTO]: 25,
+  [VehicleType.AUTO]: 150,
+  [VehicleType.CAMIONETA]: 800,
+  [VehicleType.CAMION]: Number.POSITIVE_INFINITY,
+};
+
+export const VEHICLE_LABELS: Record<VehicleType, string> = {
+  [VehicleType.MOTO]: 'Moto',
+  [VehicleType.AUTO]: 'Auto',
+  [VehicleType.CAMIONETA]: 'Camioneta',
+  [VehicleType.CAMION]: 'Camión',
+  [VehicleType.BICICLETA]: 'Bicicleta',
+  [VehicleType.A_PIE]: 'A pie',
+};
+
+export function capacityLabel(v: VehicleType): string {
+  const c = VEHICLE_CAPACITY_KG[v];
+  return Number.isFinite(c) ? `hasta ${c} kg` : 'sin límite de peso';
 }
 
 export interface DeliveryUser {
