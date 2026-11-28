@@ -1,3 +1,4 @@
+import { GooglePlacesService } from '../../geo/google-places.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import * as bcrypt from 'bcrypt';
@@ -12,13 +13,22 @@ const mockDeliveryRepo = {
   update: jest.fn(),
 };
 
+// ADR-028 (rev. 19/11): Google deshabilitado por default; cada test lo habilita.
+const mockPlacesService = {
+  isEnabled: jest.fn().mockReturnValue(false),
+  getPlace: jest.fn(),
+  getArea: jest.fn(),
+  geocodeText: jest.fn().mockResolvedValue(null),
+};
+
 describe('DeliveriesService', () => {
   let service: DeliveriesService;
 
   beforeEach(async () => {
     jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
-      providers: [DeliveriesService, { provide: getRepositoryToken(Delivery), useValue: mockDeliveryRepo }],
+      providers: [
+        { provide: GooglePlacesService, useValue: mockPlacesService },DeliveriesService, { provide: getRepositoryToken(Delivery), useValue: mockDeliveryRepo }],
     }).compile();
 
     service = module.get(DeliveriesService);

@@ -22,10 +22,12 @@ export class CreateBuyerAddressDto {
   @IsNotEmpty()
   province: string;
 
-  @ApiProperty({ description: 'Código postal' })
+  // ADR-028 (rev. 19/11): con el buscador de Google la ubicación sale de la
+  // dirección; Google no siempre devuelve código postal.
+  @ApiPropertyOptional({ description: 'Código postal' })
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  postalCode: string;
+  postalCode?: string;
 
   @ApiPropertyOptional({ description: 'Piso / Depto / Referencias' })
   @IsOptional()

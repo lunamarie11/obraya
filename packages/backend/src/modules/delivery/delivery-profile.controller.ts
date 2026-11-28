@@ -3,7 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { DeliveriesService } from './deliveries.service';
 import { DeliveryJwtAuthGuard } from './guards/delivery-jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { UpdateDeliveryZipCodesDto } from './dto/update-delivery-zones.dto';
+import { UpdateDeliveryAreasDto } from './dto/update-delivery-zones.dto';
 
 // Perfil del delivery independiente (ver ADR-026/ADR-028).
 @ApiTags('delivery-profile')
@@ -25,12 +25,13 @@ export class DeliveryProfileController {
       vehicleType: d.vehicleType,
       isAvailable: d.isAvailable,
       zipCodes: d.zipCodes ?? [],
+      areas: d.areas ?? [],
     };
   }
 
   @Put('zones')
-  @ApiOperation({ summary: 'Elegir los códigos postales donde trabaja (ver ADR-028)' })
-  async updateZones(@CurrentUser() user: any, @Body() dto: UpdateDeliveryZipCodesDto) {
-    return { zipCodes: await this.deliveriesService.updateZipCodes(user.id, dto.zipCodes) };
+  @ApiOperation({ summary: 'Elegir los barrios donde trabaja (Google, ver ADR-028)' })
+  async updateZones(@CurrentUser() user: any, @Body() dto: UpdateDeliveryAreasDto) {
+    return { areas: await this.deliveriesService.updateAreas(user.id, dto.areaPlaceIds) };
   }
 }

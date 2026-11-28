@@ -42,19 +42,13 @@ export class MarketplacePublicController {
     return this.marketplaceService.findCompanyReviews(id, query);
   }
 
-  @Get('delivery-areas')
-  @ApiOperation({ summary: 'Zonas con envío tercerizado, para que los delivery elijan dónde trabajar (ver ADR-028)' })
-  async getDeliveryAreas() {
-    return this.marketplaceService.getDeliveryAreas();
-  }
-
   @Get('companies/:id/shipping-quote')
   @ApiOperation({ summary: 'Cotizar envío de una empresa para un código postal (ver ADR-012)' })
   async getShippingQuote(
     @Param('id', ParseUUIDPipe) id: string,
     @Query() query: ShippingQuoteQueryDto,
   ) {
-    return this.marketplaceService.getShippingQuote(id, query.postalCode);
+    return this.marketplaceService.getShippingQuote(id, query);
   }
 
   @Get('promotions')

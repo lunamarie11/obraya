@@ -1,14 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThanOrEqual, Like, MoreThanOrEqual, Repository } from 'typeorm';
-import {
-  Company,
-  CompanyStatus,
-  FleetType,
-  normalizeDeliveryZones,
-  normalizePostalCode,
-  resolveDeliveryZone,
-} from '../users/entities/company.entity';
+import { Company, CompanyStatus, FleetType, normalizeDeliveryZones } from '../users/entities/company.entity';
+import { resolveShipping } from '../orders/shipping-resolver';
+import { GooglePlacesService } from '../geo/google-places.service';
+import type { GeoPlace } from '../geo/geo.types';
 import { Product } from '../products/entities/product.entity';
 import { Stock } from '../stock/entities/stock.entity';
 import { PricesService } from '../prices/prices.service';
@@ -41,6 +37,7 @@ export class MarketplacePublicService {
     private readonly pricesService: PricesService,
     private readonly searchService: SearchService,
     private readonly reviewsService: ReviewsService,
+    private readonly places: GooglePlacesService,
   ) {}
 
   private toPublicCompany(company: Company, aggregate?: ReviewAggregate) {
@@ -92,23 +89,28 @@ export class MarketplacePublicService {
   // resolver esto server-side en OrdersService.create para no confiar en lo
   // que mande el cliente. Devuelve available:false si la empresa no
   // configuró zonas o el código postal no matchea ninguna (no bloquea).
-  async getShippingQuote(companyId: string, postalCode: string) {
+  async getShippingQuote(
+    companyId: string,
+    query: { placeId?: string; address?: string; postalCode?: string },
+  ) {
     const company = await this.companyRepo.findOne({
       where: { id: companyId, status: CompanyStatus.ACTIVE },
     });
     if (!company) throw new NotFoundException('Empresa no encontrada');
 
-    const zone = resolveDeliveryZone(company.deliveryZones, postalCode);
-    if (!zone || !zone.options.length) return { available: false as const };
+    // Ver ADR-028 (rev. 19/11): la ubicación la resuelve Google en el servidor.
+    const geo = await this.resolveGeo(query);
+    const resolved = resolveShipping(company, geo, query.postalCode);
+    if (!resolved) return { available: false as const };
 
-    // Ver ADR-028: el comprador elige entre las opciones de su zona.
-    // promisedHours/fleetType/shippingCost (primera opción) quedan por
+    // promisedHours/fleetType/shippingCost (primera opción) por
     // compatibilidad con clientes viejos durante el deploy.
-    const first = zone.options[0];
+    const first = resolved.options[0];
     return {
       available: true as const,
-      zoneName: zone.name,
-      options: zone.options.map((o) => ({
+      zoneName: resolved.zoneName,
+      distanceKm: resolved.distanceKm,
+      options: resolved.options.map((o) => ({
         type: o.type,
         shippingCost: o.shippingCost,
         promisedHours: o.promisedHours,
@@ -121,28 +123,15 @@ export class MarketplacePublicService {
     };
   }
 
-  // Ver ADR-028: zonas en las que un delivery independiente puede elegir
-  // trabajar = las zonas con envío tercerizado de los comercios activos,
-  // agrupadas por nombre (dos comercios pueden tener "Almagro").
-  async getDeliveryAreas(): Promise<Array<{ name: string; zipCodes: string[] }>> {
-    const companies = await this.companyRepo.find({
-      where: { status: CompanyStatus.ACTIVE },
-      select: ['id', 'deliveryZones'],
-    });
-    const byName = new Map<string, Set<string>>();
-    for (const company of companies) {
-      for (const zone of normalizeDeliveryZones(company.deliveryZones)) {
-        if (!zone.options.some((o) => o.type === FleetType.TERCERIZADA)) continue;
-        const key = zone.name.trim();
-        const set = byName.get(key) ?? new Set<string>();
-        zone.zipCodes.forEach((z) => set.add(normalizePostalCode(z)));
-        byName.set(key, set);
-      }
+  private async resolveGeo(query: { placeId?: string; address?: string }): Promise<GeoPlace | null> {
+    if (!this.places.isEnabled()) return null;
+    try {
+      if (query.placeId) return await this.places.getPlace(query.placeId);
+      if (query.address?.trim()) return await this.places.geocodeText(query.address);
+    } catch {
+      // Google caído: se cotiza con las zonas viejas si las hay.
     }
-    return [...byName.entries()]
-      .map(([name, zips]) => ({ name, zipCodes: [...zips].filter(Boolean).sort() }))
-      .filter((a) => a.zipCodes.length)
-      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    return null;
   }
 
   // Banners dinámicos del home (backlog #5 marketplace-comprador.md): en vez de
@@ -163,8 +152,10 @@ export class MarketplacePublicService {
       .andWhere('price.scheduledDiscount IS NOT NULL')
       .andWhere('product.isActive = true')
       .andWhere('company.status = :status', { status: CompanyStatus.ACTIVE })
-      .andWhere("(price.scheduledDiscount->>'startDate')::timestamptz <= :now", { now })
-      .andWhere("(price.scheduledDiscount->>'endDate')::timestamptz >= :now", { now })
+      // SQL crudo: TypeORM no traduce el nombre de propiedad dentro de una
+      // expresión con operadores, hay que usar el nombre real de la columna.
+      .andWhere("(price.scheduled_discount->>'startDate')::timestamptz <= :now", { now })
+      .andWhere("(price.scheduled_discount->>'endDate')::timestamptz >= :now", { now })
       .orderBy('price.updatedAt', 'DESC')
       .take(limit)
       .getMany();

@@ -16,6 +16,7 @@ import { EmailModule } from '../email/email.module';
 import { Company } from '../users/entities/company.entity';
 import { Product } from '../products/entities/product.entity';
 import { PricesModule } from '../prices/prices.module';
+import { GeoModule } from '../geo/geo.module';
 import { LogisticsModule } from '../logistics/logistics.module';
 import { DeliveryModule } from '../delivery/delivery.module';
 
@@ -23,6 +24,7 @@ import { DeliveryModule } from '../delivery/delivery.module';
   imports: [
     TypeOrmModule.forFeature([Order, OrderItem, OrderMessage, Company, Product]),
     PricesModule,
+    GeoModule,
     StockModule,
     BuyersModule,
     PaymentsModule,

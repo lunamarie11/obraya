@@ -9,7 +9,18 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { v4 as uuidv4 } from 'uuid';
-import { Company, CompanyStatus, CompanyIvaCondition, FleetType, normalizePostalCode } from './entities/company.entity';
+import {
+  Company,
+  CompanyStatus,
+  CompanyIvaCondition,
+  FleetType,
+  PickupConfig,
+  ShippingConfig,
+  normalizePostalCode,
+} from './entities/company.entity';
+import { UpdateShippingConfigDto } from './dto/update-shipping-config.dto';
+import { GooglePlacesService } from '../geo/google-places.service';
+import type { GeoArea } from '../geo/geo.types';
 import { CompanyUser, UserRole } from './entities/company-user.entity';
 import { RegisterCompanyDto } from './dto/register-company.dto';
 import { InviteUserDto } from './dto/invite-user.dto';
@@ -30,6 +41,7 @@ export class UsersService {
     private readonly afipService: AfipService,
     private readonly emailService: EmailService,
     private readonly config: ConfigService,
+    private readonly places: GooglePlacesService,
   ) {}
 
   async registerCompany(dto: RegisterCompanyDto): Promise<{ company: Company; adminUser: CompanyUser }> {
@@ -160,6 +172,61 @@ export class UsersService {
       };
     });
     await this.companyRepo.update(id, { deliveryZones: clean });
+    return this.companyRepo.findOne({ where: { id } }) as Promise<Company>;
+  }
+
+  // Ver ADR-028 (rev. 19/11): la dirección del local y los barrios se
+  // resuelven con Google en el servidor (nunca se guardan coordenadas o
+  // nombres que mande el cliente).
+  async updateShippingConfig(id: string, dto: UpdateShippingConfigDto): Promise<Company> {
+    const company = await this.companyRepo.findOne({ where: { id } });
+    if (!company) throw new NotFoundException('Empresa no encontrada');
+    const previous = company.shippingConfig;
+
+    let origin = previous?.origin ?? null;
+    if (dto.originPlaceId && dto.originPlaceId !== origin?.placeId) {
+      const place = await this.places.getPlace(dto.originPlaceId);
+      origin = { placeId: place.placeId, address: place.formattedAddress, lat: place.lat, lng: place.lng };
+    }
+    if (dto.rings.length && !origin) {
+      throw new BadRequestException('Para cobrar envío por distancia primero elegí la dirección del local');
+    }
+
+    const kms = dto.rings.map((r) => r.maxKm);
+    if (new Set(kms).size !== kms.length) {
+      throw new BadRequestException('Hay dos distancias iguales');
+    }
+    const rings = [...dto.rings]
+      .sort((a, b) => a.maxKm - b.maxKm)
+      .map((r) => {
+        const seen = new Set<string>();
+        return {
+          id: r.id,
+          maxKm: r.maxKm,
+          options: r.options
+            .filter((o) => (seen.has(o.type) ? false : (seen.add(o.type), true)))
+            .map((o) => ({ type: o.type, shippingCost: o.shippingCost, promisedHours: o.promisedHours })),
+        };
+      });
+
+    let pickup: PickupConfig | null = null;
+    if (dto.pickup) {
+      const known = new Map((previous?.pickup?.areas ?? []).map((a) => [a.placeId, a]));
+      const areas: GeoArea[] = [];
+      for (const placeId of [...new Set(dto.pickup.areaPlaceIds)]) {
+        areas.push(known.get(placeId) ?? (await this.places.getArea(placeId)));
+      }
+      pickup = {
+        enabled: dto.pickup.enabled,
+        address: dto.pickup.address?.trim() ?? '',
+        hours: dto.pickup.hours?.trim() || null,
+        promisedHours: dto.pickup.promisedHours,
+        areas,
+      };
+    }
+
+    const shippingConfig: ShippingConfig = { origin, rings, pickup };
+    await this.companyRepo.update(id, { shippingConfig });
     return this.companyRepo.findOne({ where: { id } }) as Promise<Company>;
   }
 

@@ -1,3 +1,4 @@
+import { GeoModule } from '../geo/geo.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Company } from '../users/entities/company.entity';
@@ -17,6 +18,7 @@ import { MarketplacePublicService } from './marketplace-public.service';
     PricesModule,
     SearchModule,
     ReviewsModule,
+    GeoModule,
   ],
   controllers: [MarketplacePublicController],
   providers: [MarketplacePublicService],

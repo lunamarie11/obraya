@@ -84,7 +84,18 @@ export async function createReview(payload: { orderId: string; rating: number; c
 
 // Cotización de envío (ver ADR-012). Solo informativa en el checkout: el
 // costo real que se cobra siempre se recalcula server-side en OrdersService.create.
-export async function getShippingQuote(companyId: string, postalCode: string): Promise<ShippingQuote> {
-  const { data } = await api.get(`/public/companies/${companyId}/shipping-quote`, { params: { postalCode } });
+// ADR-028 (rev. 19/11): se cotiza con la dirección de Google (placeId). Sin
+// placeId, el backend la ubica con la dirección en texto.
+export async function getShippingQuote(
+  companyId: string,
+  where: { placeId?: string; address?: string; postalCode?: string },
+): Promise<ShippingQuote> {
+  const { data } = await api.get(`/public/companies/${companyId}/shipping-quote`, {
+    params: {
+      placeId: where.placeId || undefined,
+      address: where.placeId ? undefined : where.address || undefined,
+      postalCode: where.postalCode || undefined,
+    },
+  });
   return data;
 }

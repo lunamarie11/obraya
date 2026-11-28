@@ -8,6 +8,7 @@ import {
   AfterLoad,
 } from 'typeorm';
 import { CompanyUser } from './company-user.entity';
+import type { GeoArea } from '../../geo/geo.types';
 
 export enum CompanyStatus {
   PENDING = 'pending',     // Esperando aprobación manual por ObraYa
@@ -83,6 +84,39 @@ export function normalizePostalCode(value: string | null | undefined): string {
   return (value ?? '').trim().toUpperCase();
 }
 
+// Ver ADR-028 (rev. 19/11): configuración de envíos basada en Google.
+// - origin: dirección del local (coordenadas de Google).
+// - rings: anillos de distancia desde el local, cada uno con sus opciones
+//   (flota propia y/o tercerizada) con costo y tiempo.
+// - pickup: retiro en el local, ofrecido a compradores de ciertos barrios
+//   (vacío = a cualquiera).
+export interface ShippingOrigin {
+  placeId: string;
+  address: string;
+  lat: number;
+  lng: number;
+}
+
+export interface DistanceRing {
+  id: string;
+  maxKm: number;
+  options: DeliveryOption[];
+}
+
+export interface PickupConfig {
+  enabled: boolean;
+  address: string;
+  hours?: string | null;
+  promisedHours: number;
+  areas: GeoArea[];
+}
+
+export interface ShippingConfig {
+  origin: ShippingOrigin | null;
+  rings: DistanceRing[];
+  pickup: PickupConfig | null;
+}
+
 // Resuelve la zona de entrega para un código postal dado. Match exacto sobre
 // zipCodes (sin geocoding/polígonos, ver limitación conocida en ADR-012).
 // Si la empresa no configuró zonas, o el código postal no matchea ninguna,
@@ -148,6 +182,11 @@ export class Company {
   // `coverageZones: string[]` (solo códigos postales, sin costo/tiempo/flota).
   @Column({ name: 'delivery_zones', type: 'jsonb', nullable: true })
   deliveryZones: DeliveryZone[];
+
+  // Ver ADR-028 (rev. 19/11). Si está configurado tiene prioridad sobre
+  // deliveryZones (zonas viejas por código postal, que quedan como respaldo).
+  @Column({ name: 'shipping_config', type: 'jsonb', nullable: true })
+  shippingConfig: ShippingConfig | null;
 
   // Derivado de deliveryZones: lista plana de códigos postales cubiertos, para
   // los componentes que solo necesitan "cuántas zonas cubre" (StoreCard ETA

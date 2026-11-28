@@ -1,7 +1,7 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-// Ver ADR-028: opciones de envío por zona, peso del pedido, vehículo Camión y
-// zonas de trabajo de los delivery independientes.
+// Ver ADR-028: opciones de envío, peso del pedido, vehículo Camión, zonas de
+// trabajo de los delivery y configuración de envíos con Google.
 export class ShippingOptionsWeightAndDeliveryZones1790820000000 implements MigrationInterface {
   name = 'ShippingOptionsWeightAndDeliveryZones1790820000000';
 
@@ -22,6 +22,13 @@ export class ShippingOptionsWeightAndDeliveryZones1790820000000 implements Migra
 
     await queryRunner.query(
       `ALTER TABLE "deliveries" ADD COLUMN IF NOT EXISTS "zip_codes" jsonb NOT NULL DEFAULT '[]'::jsonb`,
+    );
+
+    // Rev. 19/11: envíos con Google (local + distancia + barrios).
+    await queryRunner.query(`ALTER TABLE "companies" ADD COLUMN IF NOT EXISTS "shipping_config" jsonb`);
+    await queryRunner.query(`ALTER TABLE "orders" ADD COLUMN IF NOT EXISTS "delivery_geo" jsonb`);
+    await queryRunner.query(
+      `ALTER TABLE "deliveries" ADD COLUMN IF NOT EXISTS "areas" jsonb NOT NULL DEFAULT '[]'::jsonb`,
     );
 
     // Zonas con la forma vieja { fleetType, shippingCost, promisedHours } →
@@ -76,6 +83,9 @@ export class ShippingOptionsWeightAndDeliveryZones1790820000000 implements Migra
         AND jsonb_typeof(c."delivery_zones") = 'array'
         AND jsonb_array_length(c."delivery_zones") > 0
     `);
+    await queryRunner.query(`ALTER TABLE "deliveries" DROP COLUMN IF EXISTS "areas"`);
+    await queryRunner.query(`ALTER TABLE "orders" DROP COLUMN IF EXISTS "delivery_geo"`);
+    await queryRunner.query(`ALTER TABLE "companies" DROP COLUMN IF EXISTS "shipping_config"`);
     await queryRunner.query(`ALTER TABLE "deliveries" DROP COLUMN IF EXISTS "zip_codes"`);
     await queryRunner.query(`ALTER TABLE "orders" DROP COLUMN IF EXISTS "weight_incomplete"`);
     await queryRunner.query(`ALTER TABLE "orders" DROP COLUMN IF EXISTS "total_weight_kg"`);

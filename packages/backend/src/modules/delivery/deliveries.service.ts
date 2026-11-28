@@ -3,6 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import { Delivery } from './entities/delivery.entity';
+import { GooglePlacesService } from '../geo/google-places.service';
+import type { GeoArea } from '../geo/geo.types';
 import { RegisterDeliveryDto } from './dto/register-delivery.dto';
 import { normalizeEmail } from '../../common/utils/normalize-email';
 
@@ -11,6 +13,7 @@ export class DeliveriesService {
   constructor(
     @InjectRepository(Delivery)
     private readonly deliveryRepo: Repository<Delivery>,
+    private readonly places: GooglePlacesService,
   ) {}
 
   async register(dto: RegisterDeliveryDto): Promise<Delivery> {
@@ -57,14 +60,20 @@ export class DeliveriesService {
   async findActiveAvailable(): Promise<Delivery[]> {
     return this.deliveryRepo.find({
       where: { isActive: true, isAvailable: true },
-      select: ['id', 'vehicleType', 'zipCodes'],
+      select: ['id', 'vehicleType', 'zipCodes', 'areas'],
     });
   }
 
-  async updateZipCodes(deliveryId: string, zipCodes: string[]): Promise<string[]> {
-    const clean = [...new Set(zipCodes.map((z) => z.trim().toUpperCase()).filter(Boolean))];
-    await this.deliveryRepo.update(deliveryId, { zipCodes: clean });
-    return clean;
+  // ADR-028 (rev. 19/11): los barrios se resuelven con Google en el servidor.
+  async updateAreas(deliveryId: string, placeIds: string[]): Promise<GeoArea[]> {
+    const current = await this.deliveryRepo.findOne({ where: { id: deliveryId }, select: ['id', 'areas'] });
+    const known = new Map((current?.areas ?? []).map((a) => [a.placeId, a]));
+    const areas: GeoArea[] = [];
+    for (const placeId of [...new Set(placeIds)]) {
+      areas.push(known.get(placeId) ?? (await this.places.getArea(placeId)));
+    }
+    await this.deliveryRepo.update(deliveryId, { areas });
+    return areas;
   }
 
   async updateLastLogin(deliveryId: string): Promise<void> {

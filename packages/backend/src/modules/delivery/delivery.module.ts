@@ -1,3 +1,4 @@
+import { GeoModule } from '../geo/geo.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { JwtModule } from '@nestjs/jwt';
@@ -13,6 +14,7 @@ import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
 @Module({
   imports: [
     TypeOrmModule.forFeature([Delivery]),
+    GeoModule,
     PassportModule.register({ defaultStrategy: 'jwt-delivery' }),
     JwtModule.registerAsync({
       imports: [ConfigModule],

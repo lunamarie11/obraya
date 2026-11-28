@@ -127,6 +127,20 @@ export class Order {
   @Column({ name: 'weight_incomplete', default: false })
   weightIncomplete: boolean;
 
+  // Ver ADR-028 (rev. 19/11): ubicación de la entrega según Google
+  // (coordenadas, barrios) y distancia al local. Define el costo de envío y
+  // qué repartidores ven el pedido. Null si Google no estaba disponible.
+  @Column({ name: 'delivery_geo', type: 'jsonb', nullable: true })
+  deliveryGeo: {
+    placeId: string;
+    lat: number;
+    lng: number;
+    areaNames: string[];
+    province: string | null;
+    postalCode: string | null;
+    distanceKm: number | null;
+  } | null;
+
   @Column({ length: 3, default: 'ARS' })
   currency: string;
 

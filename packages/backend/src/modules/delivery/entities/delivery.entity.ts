@@ -1,3 +1,4 @@
+import type { GeoArea } from '../../geo/geo.types';
 import {
   Entity,
   PrimaryGeneratedColumn,
@@ -50,6 +51,11 @@ export class Delivery {
   // cuya dirección de entrega cae acá. Vacío = no ve pedidos.
   @Column({ name: 'zip_codes', type: 'jsonb', default: () => "'[]'" })
   zipCodes: string[];
+
+  // ADR-028 (rev. 19/11): barrios donde trabaja, elegidos en el buscador de
+  // Google. Reemplaza a zipCodes (que queda como respaldo).
+  @Column({ type: 'jsonb', default: () => "'[]'" })
+  areas: GeoArea[];
 
   @Column({ name: 'fcm_token', nullable: true, length: 255 })
   fcmToken: string;

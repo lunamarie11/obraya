@@ -1,3 +1,4 @@
+import { GooglePlacesService } from '../../geo/google-places.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException } from '@nestjs/common';
@@ -97,6 +98,14 @@ const mockSponsoredBannerRepo = {
   find: jest.fn().mockResolvedValue([]),
 };
 
+// ADR-028 (rev. 19/11): Google deshabilitado por default; cada test lo habilita.
+const mockPlacesService = {
+  isEnabled: jest.fn().mockReturnValue(false),
+  getPlace: jest.fn(),
+  getArea: jest.fn(),
+  geocodeText: jest.fn().mockResolvedValue(null),
+};
+
 describe('MarketplacePublicService', () => {
   let service: MarketplacePublicService;
 
@@ -108,6 +117,7 @@ describe('MarketplacePublicService', () => {
     mockReviewsService.getAggregateForCompany.mockResolvedValue({ averageRating: 0, reviewCount: 0 });
     const module: TestingModule = await Test.createTestingModule({
       providers: [
+        { provide: GooglePlacesService, useValue: mockPlacesService },
         MarketplacePublicService,
         { provide: getRepositoryToken(Company), useValue: mockCompanyRepo },
         { provide: getRepositoryToken(Product), useValue: mockProductRepo },
@@ -265,7 +275,7 @@ describe('MarketplacePublicService', () => {
       const result = await service.findActivePromotions();
 
       expect(mockPriceQueryBuilder.andWhere).toHaveBeenCalledWith(
-        "(price.scheduledDiscount->>'startDate')::timestamptz <= :now",
+        "(price.scheduled_discount->>'startDate')::timestamptz <= :now",
         expect.objectContaining({ now: expect.any(Date) }),
       );
       expect(result).toEqual([

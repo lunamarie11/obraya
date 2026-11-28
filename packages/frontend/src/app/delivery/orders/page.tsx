@@ -3,10 +3,11 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, Loader2 } from 'lucide-react';
+import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, X } from 'lucide-react';
+import { PlaceSearch } from '@/components/geo/PlaceSearch';
 import { api, formatARS } from '@/lib/api';
 import { getStoredDelivery, deliveryLogout, VehicleType, VEHICLE_LABELS, capacityLabel } from '@/lib/delivery-auth';
-import type { Order } from '@obraya/shared';
+import type { GeoArea, Order } from '@obraya/shared';
 
 async function fetchAvailable(): Promise<Order[]> {
   return api.get('/delivery-orders/available').then((r) => r.data);
@@ -105,7 +106,7 @@ export default function DeliveryOrdersPage() {
             ))}
           </div>
         ) : orders.length === 0 ? (
-          <EmptyState tab={tab} noZones={tab === 'available' && !!profileQuery.data && !profileQuery.data.zipCodes.length} />
+          <EmptyState tab={tab} noZones={tab === 'available' && !!profileQuery.data && !profileQuery.data.areas?.length && !profileQuery.data.zipCodes.length} />
         ) : (
           <div className="space-y-3">
             {orders.map((order) => (
@@ -253,8 +254,8 @@ function EmptyState({ tab, noZones }: { tab: 'available' | 'mine'; noZones?: boo
     return (
       <div className="text-center py-16">
         <MapPin size={40} className="mx-auto text-orange-300 mb-4" />
-        <h1 className="text-xl font-extrabold text-slate-900 mb-2">Elegí tus zonas de trabajo</h1>
-        <p className="text-slate-500 max-w-xs mx-auto">Solo te mostramos pedidos de las zonas que elijas arriba.</p>
+        <h1 className="text-xl font-extrabold text-slate-900 mb-2">Elegí tus barrios de trabajo</h1>
+        <p className="text-slate-500 max-w-xs mx-auto">Solo te mostramos pedidos de los barrios que elijas arriba.</p>
       </div>
     );
   }
@@ -278,62 +279,38 @@ function EmptyState({ tab, noZones }: { tab: 'available' | 'mine'; noZones?: boo
 interface DeliveryProfile {
   vehicleType: VehicleType;
   zipCodes: string[];
+  areas: GeoArea[];
 }
 
-interface DeliveryArea {
-  name: string;
-  zipCodes: string[];
-}
-
-// ADR-028: el delivery elige en qué zonas trabaja, entre las que tienen
-// cargadas los comercios con envío tercerizado.
+// ADR-028 (rev. 19/11): el delivery elige sus barrios de trabajo con el
+// buscador de Google. Solo ve pedidos de esos barrios que su vehículo puede
+// llevar.
 function ZonesPanel({ profile, onSaved }: { profile: DeliveryProfile; onSaved: () => void }) {
-  const [editing, setEditing] = useState(!profile.zipCodes.length);
-  const areasQuery = useQuery({
-    queryKey: ['delivery-areas'],
-    queryFn: () => api.get('/public/delivery-areas').then((r) => r.data as DeliveryArea[]),
-    enabled: editing || profile.zipCodes.length > 0,
-  });
-  const areas = areasQuery.data ?? [];
-  const mine = new Set(profile.zipCodes);
-  const isAreaSelected = (a: DeliveryArea) => a.zipCodes.length > 0 && a.zipCodes.every((z) => mine.has(z));
-  const [selected, setSelected] = useState<Set<string> | null>(null);
-  const current = selected ?? new Set(areas.filter(isAreaSelected).map((a) => a.name));
+  const hasZones = profile.areas.length > 0 || profile.zipCodes.length > 0;
+  const [editing, setEditing] = useState(!hasZones);
+  const [draft, setDraft] = useState<GeoArea[]>(profile.areas);
 
   const save = useMutation({
-    mutationFn: () => {
-      const zips = areas.filter((a) => current.has(a.name)).flatMap((a) => a.zipCodes);
-      return api.put('/delivery-profile/zones', { zipCodes: zips });
-    },
+    mutationFn: () => api.put('/delivery-profile/zones', { areaPlaceIds: draft.map((a) => a.placeId) }),
     onSuccess: () => {
       setEditing(false);
-      setSelected(null);
       onSaved();
     },
   });
-
-  const toggle = (name: string) => {
-    const next = new Set(current);
-    if (next.has(name)) next.delete(name);
-    else next.add(name);
-    setSelected(next);
-  };
-
-  const myAreaNames = areas.filter(isAreaSelected).map((a) => a.name);
 
   return (
     <div className="bg-white rounded-2xl p-4 shadow-sm mb-5 space-y-3">
       <div className="flex items-start justify-between gap-3">
         <div>
           <p className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-            <MapPin size={15} className="text-orange-500" /> Tus zonas de trabajo
+            <MapPin size={15} className="text-orange-500" /> Tus barrios de trabajo
           </p>
           <p className="text-xs text-slate-500 mt-0.5">
             {VEHICLE_LABELS[profile.vehicleType]} · pedidos {capacityLabel(profile.vehicleType)}
           </p>
         </div>
         {!editing && (
-          <button onClick={() => setEditing(true)} className="text-xs font-semibold text-orange-600 hover:text-orange-700">
+          <button onClick={() => { setDraft(profile.areas); setEditing(true); }} className="text-xs font-semibold text-orange-600 hover:text-orange-700">
             Editar
           </button>
         )}
@@ -341,42 +318,46 @@ function ZonesPanel({ profile, onSaved }: { profile: DeliveryProfile; onSaved: (
 
       {!editing ? (
         <p className="text-sm text-slate-700">
-          {myAreaNames.length ? myAreaNames.join(', ') : profile.zipCodes.length ? `${profile.zipCodes.length} códigos postales` : 'Sin zonas'}
+          {profile.areas.length
+            ? profile.areas.map((a) => a.name).join(', ')
+            : profile.zipCodes.length
+              ? `${profile.zipCodes.length} códigos postales (elegí tus barrios para actualizar)`
+              : 'Sin barrios'}
         </p>
-      ) : areasQuery.isLoading ? (
-        <p className="text-sm text-slate-400 flex items-center gap-2"><Loader2 size={14} className="animate-spin" /> Cargando zonas…</p>
-      ) : areas.length === 0 ? (
-        <p className="text-sm text-slate-500">Todavía no hay comercios con envío tercerizado. Volvé a revisar más adelante.</p>
       ) : (
         <>
-          <div className="flex flex-wrap gap-2">
-            {areas.map((a) => (
-              <button
-                key={a.name}
-                type="button"
-                onClick={() => toggle(a.name)}
-                className={`px-3 py-1.5 rounded-full text-sm font-semibold border transition-colors ${
-                  current.has(a.name) ? 'bg-orange-500 text-white border-orange-500' : 'bg-white text-slate-600 border-slate-200'
-                }`}
-                title={`CP ${a.zipCodes.join(', ')}`}
-              >
-                {a.name}
-              </button>
-            ))}
-          </div>
-          {save.isError && <p className="text-xs text-red-600">No se pudieron guardar las zonas. Probá de nuevo.</p>}
+          <PlaceSearch
+            kind="area"
+            onSelect={(s) => {
+              if (draft.some((a) => a.placeId === s.placeId)) return;
+              setDraft([...draft, { placeId: s.placeId, name: s.mainText, province: s.secondaryText || null }]);
+            }}
+          />
+          {draft.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {draft.map((a) => (
+                <span key={a.placeId} className="inline-flex items-center gap-1 bg-orange-50 text-orange-700 text-sm font-semibold px-3 py-1 rounded-full border border-orange-200">
+                  {a.name}
+                  <button type="button" onClick={() => setDraft(draft.filter((x) => x.placeId !== a.placeId))} aria-label={`Quitar ${a.name}`}>
+                    <X size={13} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          {save.isError && <p className="text-xs text-red-600">No se pudieron guardar los barrios. Probá de nuevo.</p>}
           <div className="flex gap-2">
-            {profile.zipCodes.length > 0 && (
-              <button onClick={() => { setEditing(false); setSelected(null); }} className="flex-1 py-2 rounded-xl text-sm font-bold bg-slate-100 text-slate-600">
+            {hasZones && (
+              <button onClick={() => setEditing(false)} className="flex-1 py-2 rounded-xl text-sm font-bold bg-slate-100 text-slate-600">
                 Cancelar
               </button>
             )}
             <button
               onClick={() => save.mutate()}
-              disabled={save.isPending || current.size === 0}
+              disabled={save.isPending || draft.length === 0}
               className="flex-1 py-2 rounded-xl text-sm font-bold bg-orange-500 text-white disabled:opacity-50"
             >
-              {save.isPending ? 'Guardando…' : 'Guardar zonas'}
+              {save.isPending ? 'Guardando…' : 'Guardar barrios'}
             </button>
           </div>
         </>

@@ -1,3 +1,4 @@
+import { GooglePlacesService } from '../../geo/google-places.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
@@ -141,12 +142,21 @@ const mockDataSource = {
   }),
 };
 
+// ADR-028 (rev. 19/11): Google deshabilitado por default; cada test lo habilita.
+const mockPlacesService = {
+  isEnabled: jest.fn().mockReturnValue(false),
+  getPlace: jest.fn(),
+  getArea: jest.fn(),
+  geocodeText: jest.fn().mockResolvedValue(null),
+};
+
 describe('OrdersService', () => {
   let service: OrdersService;
 
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
+        { provide: GooglePlacesService, useValue: mockPlacesService },
         OrdersService,
         { provide: getRepositoryToken(Order), useValue: mockOrderRepo },
         { provide: getRepositoryToken(OrderItem), useValue: mockItemRepo },
@@ -566,6 +576,31 @@ describe('OrdersService', () => {
       expect(order.weightIncomplete).toBe(true);
     });
 
+    it('rev. 19/11: con placeId usa Google, cobra por distancia y guarda la ubicación', async () => {
+      mockPlacesService.isEnabled.mockReturnValue(true);
+      mockPlacesService.getPlace.mockResolvedValueOnce({
+        placeId: 'ChIJ_addr_almagro_123', formattedAddress: '', lat: -34.6036, lng: -58.4208, street: 'Av. Corrientes 3800',
+        postalCode: 'C1194', locality: 'Buenos Aires', province: 'CABA', areaNames: ['Almagro'],
+      });
+      mockCompanyRepo.findOne.mockResolvedValueOnce({
+        id: 'company-uuid-1',
+        shippingConfig: {
+          origin: { placeId: 'l', address: 'Obelisco', lat: -34.6037, lng: -58.3816 },
+          rings: [{ id: 'r', maxKm: 5, options: [{ type: FleetType.TERCERIZADA, shippingCost: 80000, promisedHours: 24 }] }],
+          pickup: null,
+        },
+      });
+      const order: any = await service.create('company-uuid-1', 'b1', dto({
+        deliveryAddress: { street: 'Av. Corrientes 3800', city: 'CABA', province: 'CABA', placeId: 'ChIJ_addr_almagro_123' },
+      }) as any);
+      expect(order.shippingCost).toBe(80000);
+      expect(order.shippingZoneName).toBe('Hasta 5 km');
+      expect(order.deliveryAddress.postalCode).toBe('C1194');
+      expect(order.deliveryGeo).toEqual(expect.objectContaining({ placeId: 'ChIJ_addr_almagro_123', areaNames: ['Almagro'] }));
+      expect(order.deliveryGeo.distanceKm).toBeGreaterThan(3);
+      mockPlacesService.isEnabled.mockReturnValue(false);
+    });
+
     describe('delivery independiente', () => {
       const despachado = (extra: any = {}) => makeOrder({
         status: OrderStatus.DESPACHADO,
@@ -616,6 +651,19 @@ describe('OrdersService', () => {
         mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.CAMION, zipCodes: [] });
         expect(await service.findAvailableForDelivery('d1')).toEqual([]);
         expect(qb.getMany).not.toHaveBeenCalled();
+      });
+
+      it('rev. 19/11: matchea por barrios de Google', async () => {
+        mockDeliveriesService.findById.mockResolvedValueOnce({
+          vehicleType: VehicleType.AUTO, zipCodes: [],
+          areas: [{ placeId: 'a', name: 'Almagro', province: 'CABA' }],
+        });
+        qb.getMany.mockResolvedValueOnce([
+          despachado({ id: 'en-almagro', deliveryAddress: { postalCode: 'C1194' }, deliveryGeo: { areaNames: ['Almagro'], province: 'CABA' } }),
+          despachado({ id: 'en-caballito', deliveryAddress: { postalCode: 'C1405' }, deliveryGeo: { areaNames: ['Caballito'], province: 'CABA' } }),
+        ]);
+        const res = await service.findAvailableForDelivery('d1');
+        expect(res.map((o) => o.id)).toEqual(['en-almagro']);
       });
 
       it('el claim valida las mismas reglas: flota propia → Forbidden', async () => {

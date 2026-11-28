@@ -1,3 +1,4 @@
+import { GeoModule } from '../geo/geo.module';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { JwtModule } from '@nestjs/jwt';
@@ -17,6 +18,7 @@ import { EmailModule } from '../email/email.module';
   imports: [
     TypeOrmModule.forFeature([Company, CompanyUser]),
     AfipModule,
+    GeoModule,
     EmailModule,
     PassportModule.register({ defaultStrategy: 'jwt' }),
     JwtModule.registerAsync({

@@ -29,7 +29,10 @@ import { AfipService } from '../afip/afip.service';
 import { DriversService } from '../logistics/drivers.service';
 import { GoogleMapsService } from '../logistics/google-maps.service';
 import { LogisticsService } from '../logistics/logistics.service';
-import { Company, DeliveryOption, FleetType, normalizePostalCode, resolveDeliveryZone } from '../users/entities/company.entity';
+import { Company, DeliveryOption, FleetType, normalizePostalCode } from '../users/entities/company.entity';
+import { resolveShipping } from './shipping-resolver';
+import { GooglePlacesService } from '../geo/google-places.service';
+import { GeoArea, GeoPlace, placeInAreas } from '../geo/geo.types';
 import { VEHICLE_CAPACITY_KG, LARGE_ORDER_MIN_CAPACITY_KG, canVehicleCarry } from '../logistics/vehicle-capacity';
 import { VehicleType } from '../logistics/entities/driver.entity';
 import { DeliveriesService } from '../delivery/deliveries.service';
@@ -52,6 +55,7 @@ export class OrdersService {
     private readonly productRepo: Repository<Product>,
     private readonly pricesService: PricesService,
     private readonly deliveriesService: DeliveriesService,
+    private readonly places: GooglePlacesService,
     private readonly dataSource: DataSource,
     private readonly stockService: StockService,
     private readonly paymentsService: PaymentsService,
@@ -163,19 +167,24 @@ export class OrdersService {
     const size = order.weightIncomplete
       ? 'grande (hay productos sin peso cargado)'
       : `de ${Number(order.totalWeightKg ?? 0)} kg`;
-    return `Ningún repartidor independiente disponible trabaja en el código postal ${order.deliveryAddress?.postalCode ?? '—'} con un vehículo para un pedido ${size}. Podés entregarlo con tu flota propia.`;
+    const where = order.deliveryGeo?.areaNames?.[0] ?? `el código postal ${order.deliveryAddress?.postalCode ?? '—'}`;
+    return `Ningún repartidor independiente disponible trabaja en ${where} con un vehículo para un pedido ${size}. Podés entregarlo con tu flota propia.`;
   }
 
   // null = el delivery puede tomar el pedido; si no, el motivo.
   private deliveryIneligibilityReason(
     order: Order,
-    delivery: { vehicleType?: VehicleType | null; zipCodes?: string[] | null },
+    delivery: { vehicleType?: VehicleType | null; zipCodes?: string[] | null; areas?: GeoArea[] | null },
   ): string | null {
     if (order.fleetType && order.fleetType !== FleetType.TERCERIZADA) {
       return 'Este pedido no es para repartidores independientes';
     }
+    // ADR-028 (rev. 19/11): barrios de Google; los códigos postales quedan
+    // como respaldo para pedidos/repartidores anteriores.
+    const inAreas = placeInAreas(order.deliveryGeo, delivery.areas);
     const zips = new Set((delivery.zipCodes ?? []).map((z) => normalizePostalCode(z)));
-    if (!zips.has(normalizePostalCode(order.deliveryAddress?.postalCode))) {
+    const inZips = zips.has(normalizePostalCode(order.deliveryAddress?.postalCode));
+    if (!inAreas && !inZips) {
       return 'Este pedido no es de tus zonas de trabajo';
     }
     if (!canVehicleCarry(delivery.vehicleType, order)) {
@@ -211,16 +220,24 @@ export class OrdersService {
     // zonas o el código postal no matchea ninguna, el envío queda en 0 y no
     // bloquea la creación del pedido.
     const company = await this.companyRepo.findOne({ where: { id: companyId } });
-    const zone = resolveDeliveryZone(company?.deliveryZones, dto.deliveryAddress?.postalCode);
 
-    // Ver ADR-028: la opción elegida tiene que existir en la zona; costo y
-    // datos de retiro salen de la zona, nunca del cliente.
+    // ADR-028 (rev. 19/11): ubicación según Google (placeId del buscador o,
+    // si no hay, la dirección en texto). Best-effort: si Google no responde
+    // se usan las zonas viejas por código postal.
+    const geo = await this.resolveDeliveryGeo(dto.deliveryAddress);
+    const deliveryAddress = dto.deliveryAddress
+      ? { ...dto.deliveryAddress, postalCode: dto.deliveryAddress.postalCode || geo?.postalCode || '' }
+      : dto.deliveryAddress;
+    const zone = resolveShipping(company, geo, deliveryAddress?.postalCode);
+
+    // La opción elegida tiene que existir para esa dirección; costo y datos
+    // de retiro salen de la configuración del comercio, nunca del cliente.
     let option: DeliveryOption | null = null;
     if (zone?.options.length) {
       if (dto.fleetType) {
         option = zone.options.find((o) => o.type === dto.fleetType) ?? null;
         if (!option) {
-          throw new BadRequestException('La opción de envío elegida no está disponible para tu código postal');
+          throw new BadRequestException('La opción de envío elegida no está disponible para tu dirección');
         }
       } else if (zone.options.length === 1) {
         option = zone.options[0];
@@ -257,7 +274,7 @@ export class OrdersService {
       items,
       totalAmount,
       shippingCost,
-      shippingZoneName: zone?.name,
+      shippingZoneName: zone?.zoneName,
       fleetType: option?.type ?? null,
       pickupInfo:
         option?.type === FleetType.RETIRO_LOCAL
@@ -267,7 +284,18 @@ export class OrdersService {
       weightIncomplete,
       currency: 'ARS',
       notes: dto.notes,
-      deliveryAddress: dto.deliveryAddress,
+      deliveryAddress,
+      deliveryGeo: geo
+        ? {
+            placeId: geo.placeId,
+            lat: geo.lat,
+            lng: geo.lng,
+            areaNames: geo.areaNames,
+            province: geo.province,
+            postalCode: geo.postalCode,
+            distanceKm: zone?.distanceKm ?? null,
+          }
+        : null,
       paymentMethod,
       platformCommissionAmount,
       mpFeeAmount,
@@ -317,6 +345,18 @@ export class OrdersService {
     const items = await this.priceItemsServerSide(dto.companyId, dto.items ?? []);
     const order = await this.create(dto.companyId, buyerId, { ...dto, items });
     return this.hideFinancials(order);
+  }
+
+  private async resolveDeliveryGeo(address: CreateOrderDto['deliveryAddress'] | undefined): Promise<GeoPlace | null> {
+    if (!address || !this.places.isEnabled()) return null;
+    try {
+      if (address.placeId) return await this.places.getPlace(address.placeId);
+      const text = [address.street, address.city, address.province].filter(Boolean).join(', ');
+      return text ? await this.places.geocodeText(text) : null;
+    } catch (err) {
+      this.logger.warn(`No se pudo ubicar la dirección con Google: ${(err as Error).message}`);
+      return null;
+    }
   }
 
   // Ver ADR-028: peso total del pedido = Σ peso por unidad × cantidad. Si
@@ -499,7 +539,7 @@ export class OrdersService {
   // y que su vehículo pueda llevar.
   async findAvailableForDelivery(deliveryId: string): Promise<Order[]> {
     const delivery = await this.deliveriesService.findById(deliveryId);
-    if (!delivery?.zipCodes?.length) return [];
+    if (!delivery?.areas?.length && !delivery?.zipCodes?.length) return [];
     const orders = await this.orderRepo
       .createQueryBuilder('order')
       .leftJoinAndSelect('order.items', 'items')

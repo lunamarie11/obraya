@@ -40,6 +40,40 @@ export interface DeliveryZone {
   options: DeliveryOption[];
 }
 
+// ADR-028 (rev. 19/11): envíos con Google (local + distancia + barrios).
+export interface GeoArea {
+  placeId: string;
+  name: string;
+  province: string | null;
+}
+
+export interface ShippingOrigin {
+  placeId: string;
+  address: string;
+  lat: number;
+  lng: number;
+}
+
+export interface DistanceRing {
+  id: string;
+  maxKm: number;
+  options: DeliveryOption[];
+}
+
+export interface PickupConfig {
+  enabled: boolean;
+  address: string;
+  hours?: string | null;
+  promisedHours: number;
+  areas: GeoArea[];
+}
+
+export interface ShippingConfig {
+  origin: ShippingOrigin | null;
+  rings: DistanceRing[];
+  pickup: PickupConfig | null;
+}
+
 // Vehículos de repartidores (ADR-028: capacidad por vehículo).
 export type VehicleType = 'APie' | 'Bicicleta' | 'Moto' | 'Auto' | 'Camioneta' | 'Camion';
 
@@ -133,6 +167,7 @@ export type ShippingQuote =
   | {
       available: true;
       zoneName: string;
+      distanceKm?: number | null;
       options: DeliveryOption[];
       // Primera opción, por compatibilidad (ADR-028)
       promisedHours: number;

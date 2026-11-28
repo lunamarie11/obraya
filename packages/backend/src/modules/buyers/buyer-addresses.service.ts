@@ -23,7 +23,7 @@ export class BuyerAddressesService {
     if (dto.isDefault) {
       await this.addressRepo.update({ buyerId }, { isDefault: false });
     }
-    const address = this.addressRepo.create({ ...dto, buyerId });
+    const address = this.addressRepo.create({ ...dto, postalCode: dto.postalCode ?? '', buyerId });
     return this.addressRepo.save(address);
   }
 

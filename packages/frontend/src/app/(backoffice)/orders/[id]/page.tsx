@@ -319,6 +319,16 @@ export default function OrderDetailPage() {
                   <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-orange-50 text-orange-700 border border-orange-200">
                     {FLEET_LABELS[order.fleetType ?? 'tercerizada']}
                   </span>
+                  {order.deliveryGeo?.distanceKm != null && (
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                      {Number(order.deliveryGeo.distanceKm).toLocaleString('es-AR')} km del local
+                    </span>
+                  )}
+                  {order.deliveryGeo?.areaNames?.[0] && (
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
+                      {order.deliveryGeo.areaNames[0]}
+                    </span>
+                  )}
                   {order.totalWeightKg != null && (
                     <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
                       {order.weightIncomplete ? `${Number(order.totalWeightKg)} kg + productos sin peso` : `${Number(order.totalWeightKg)} kg`}

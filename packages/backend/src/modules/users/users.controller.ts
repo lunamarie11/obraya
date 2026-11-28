@@ -9,12 +9,14 @@ import {
   HttpCode,
   HttpStatus,
   ForbiddenException,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiResponse } from '@nestjs/swagger';
 import { UsersService } from './users.service';
 import { InviteUserDto } from './dto/invite-user.dto';
 import { UpdateCompanyDto } from './dto/update-company.dto';
 import { UpdateDeliveryZonesDto } from './dto/update-delivery-zones.dto';
+import { UpdateShippingConfigDto } from './dto/update-shipping-config.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { RolesGuard } from './guards/roles.guard';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -56,6 +58,18 @@ export class UsersController {
   ) {
     this.assertOwnCompany(user, id);
     return this.usersService.updateCompanyProfile(id, dto);
+  }
+
+  @Put(':id/shipping-config')
+  @ApiOperation({ summary: 'Configurar envíos: local, distancias y retiro por barrios (ADR-028)' })
+  @Roles(UserRole.ADMIN, UserRole.LOGISTICA)
+  async updateShippingConfig(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateShippingConfigDto,
+    @CurrentUser() user: any,
+  ) {
+    this.assertOwnCompany(user, id);
+    return this.usersService.updateShippingConfig(id, dto);
   }
 
   @Put(':id/delivery-zones')

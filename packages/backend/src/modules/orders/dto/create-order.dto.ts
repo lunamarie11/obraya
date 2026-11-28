@@ -1,5 +1,5 @@
 import { FleetType } from '../../users/entities/company.entity';
-import { IsArray, IsEnum, IsNotEmpty, IsOptional, IsString, ValidateNested, IsNumber, Min, IsObject } from 'class-validator';
+import { IsArray, IsEnum, IsNotEmpty, IsOptional, IsString, ValidateNested, IsNumber, Min, IsObject, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { PaymentMethod } from '../entities/order.entity';
@@ -17,9 +17,17 @@ class OrderDeliveryAddressDto {
   @IsString()
   province: string;
 
-  @ApiProperty({ description: 'Código postal' })
+  // Opcional: con placeId lo completa Google.
+  @ApiPropertyOptional({ description: 'Código postal' })
+  @IsOptional()
   @IsString()
-  postalCode: string;
+  postalCode?: string;
+
+  // ADR-028 (rev. 19/11): dirección elegida en el buscador de Google.
+  @ApiPropertyOptional({ description: 'placeId de Google de la dirección' })
+  @IsOptional()
+  @Matches(/^[A-Za-z0-9_-]{10,300}$/)
+  placeId?: string;
 
   @ApiPropertyOptional({ description: 'Notas adicionales de entrega' })
   @IsOptional()

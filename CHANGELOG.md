@@ -4,6 +4,38 @@ Cada cambio importante del proyecto se documenta aqui. Las decisiones arquitecto
 
 ---
 
+## [0.39.0] - 2026-11-28
+
+### Feature: envíos ubicados con Google (revisión de ADR-028)
+
+- **Buscador de direcciones con Google Places** (`modules/geo`, proxy
+  público `/public/places`, la clave nunca llega al navegador). Se usa en el
+  checkout, en la configuración de envíos del comercio y en los barrios de
+  los repartidores.
+- **Envíos por distancia:** el comercio carga la dirección del local y
+  distancias ("hasta X km") con flota propia y/o tercerizada, costo y tiempo;
+  más retiro en el local, opcionalmente para ciertos barrios
+  (`companies.shipping_config`, `PUT /companies/:id/shipping-config`).
+  Las zonas por código postal siguen como respaldo hasta reconfigurar.
+- **Repartidores independientes por barrio** (`deliveries.areas`) en vez de
+  códigos postales; se elimina `GET /public/delivery-areas`.
+- El pedido guarda la ubicación de Google (`orders.delivery_geo`). Las
+  columnas nuevas van en la misma migración
+  `1790820000000-ShippingOptionsWeightAndDeliveryZones` (no había llegado a
+  producción).
+- **Respaldo si Google falla:** ante 401/403/429/5xx el buscador se apaga 5
+  minutos, la cotización y el pedido usan las zonas por CP y el checkout
+  vuelve a pedir el código postal.
+- **Requiere** habilitar Places API (New) en la clave del servidor (ver
+  `.env.example`).
+
+### Fix: banners de promociones del home (500 en `/public/promotions`)
+
+- La query usaba el nombre de propiedad `scheduledDiscount` dentro de SQL
+  crudo y Postgres buscaba la columna `scheduleddiscount`, que no existe.
+  Fallaba siempre en producción desde que se agregó el endpoint. Ahora usa
+  `scheduled_discount`.
+
 ## [0.38.0] - 2026-11-19
 
 ### Feature: envíos por zona, peso y vehículo (bugs #11 y #12 de QA del 18/11, ver ADR-028)

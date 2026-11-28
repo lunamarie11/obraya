@@ -1,3 +1,4 @@
+import { GooglePlacesService } from '../../geo/google-places.service';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { UsersService } from '../users.service';
@@ -37,6 +38,14 @@ const mockEmailService = {
 };
 const mockConfig = { get: jest.fn() };
 
+// ADR-028 (rev. 19/11): Google deshabilitado por default; cada test lo habilita.
+const mockPlacesService = {
+  isEnabled: jest.fn().mockReturnValue(false),
+  getPlace: jest.fn(),
+  getArea: jest.fn(),
+  geocodeText: jest.fn().mockResolvedValue(null),
+};
+
 describe('UsersService', () => {
   let service: UsersService;
 
@@ -44,6 +53,7 @@ describe('UsersService', () => {
     jest.clearAllMocks();
     const module: TestingModule = await Test.createTestingModule({
       providers: [
+        { provide: GooglePlacesService, useValue: mockPlacesService },
         UsersService,
         { provide: getRepositoryToken(Company), useValue: mockCompanyRepo },
         { provide: getRepositoryToken(CompanyUser), useValue: mockCompanyUserRepo },
@@ -110,6 +120,68 @@ describe('UsersService', () => {
           },
         ],
       });
+    });
+  });
+
+  describe('updateShippingConfig (ADR-028 rev. 19/11)', () => {
+    beforeEach(() => {
+      mockPlacesService.getPlace.mockResolvedValue({
+        placeId: 'ChIJ_local_000', formattedAddress: 'Av. Corrientes 1234, CABA', lat: -34.6, lng: -58.38,
+      });
+      mockPlacesService.getArea.mockResolvedValue({ placeId: 'ChIJ_almagro_0', name: 'Almagro', province: 'CABA' });
+    });
+
+    it('resuelve local y barrios con Google, ordena las distancias y no confía en lo que manda el cliente', async () => {
+      mockCompanyRepo.findOne.mockResolvedValue(makeCompany({}));
+      await service.updateShippingConfig('company-uuid-1', {
+        originPlaceId: 'ChIJ_local_000',
+        rings: [
+          { id: 'b', maxKm: 15, options: [{ type: FleetType.TERCERIZADA, shippingCost: 1500, promisedHours: 48 }] },
+          { id: 'a', maxKm: 5, options: [
+            { type: FleetType.PROPIA, shippingCost: 500, promisedHours: 24 },
+            { type: FleetType.PROPIA, shippingCost: 1, promisedHours: 1 },
+          ] },
+        ],
+        pickup: { enabled: true, address: ' Av. Corrientes 1234 ', hours: '', promisedHours: 2, areaPlaceIds: ['ChIJ_almagro_0', 'ChIJ_almagro_0'] },
+      } as any);
+      expect(mockCompanyRepo.update).toHaveBeenCalledWith('company-uuid-1', {
+        shippingConfig: {
+          origin: { placeId: 'ChIJ_local_000', address: 'Av. Corrientes 1234, CABA', lat: -34.6, lng: -58.38 },
+          rings: [
+            { id: 'a', maxKm: 5, options: [{ type: FleetType.PROPIA, shippingCost: 500, promisedHours: 24 }] },
+            { id: 'b', maxKm: 15, options: [{ type: FleetType.TERCERIZADA, shippingCost: 1500, promisedHours: 48 }] },
+          ],
+          pickup: {
+            enabled: true, address: 'Av. Corrientes 1234', hours: null, promisedHours: 2,
+            areas: [{ placeId: 'ChIJ_almagro_0', name: 'Almagro', province: 'CABA' }],
+          },
+        },
+      });
+      expect(mockPlacesService.getArea).toHaveBeenCalledTimes(1);
+    });
+
+    it('distancias sin dirección del local → BadRequest', async () => {
+      mockCompanyRepo.findOne.mockResolvedValue(makeCompany({ shippingConfig: null } as any));
+      await expect(service.updateShippingConfig('company-uuid-1', {
+        rings: [{ id: 'a', maxKm: 5, options: [{ type: FleetType.PROPIA, shippingCost: 500, promisedHours: 24 }] }],
+      } as any)).rejects.toThrow('dirección del local');
+    });
+
+    it('dos distancias iguales → BadRequest', async () => {
+      mockCompanyRepo.findOne.mockResolvedValue(makeCompany({}));
+      const opt = [{ type: FleetType.PROPIA, shippingCost: 500, promisedHours: 24 }];
+      await expect(service.updateShippingConfig('company-uuid-1', {
+        originPlaceId: 'ChIJ_local_000',
+        rings: [{ id: 'a', maxKm: 5, options: opt }, { id: 'b', maxKm: 5, options: opt }],
+      } as any)).rejects.toThrow('dos distancias iguales');
+    });
+
+    it('no vuelve a consultar a Google el local ya guardado', async () => {
+      mockCompanyRepo.findOne.mockResolvedValue(makeCompany({
+        shippingConfig: { origin: { placeId: 'ChIJ_local_000', address: 'X', lat: 1, lng: 2 }, rings: [], pickup: null },
+      } as any));
+      await service.updateShippingConfig('company-uuid-1', { originPlaceId: 'ChIJ_local_000', rings: [] } as any);
+      expect(mockPlacesService.getPlace).not.toHaveBeenCalled();
     });
   });
 

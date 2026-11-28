@@ -9,6 +9,7 @@ import { clearCart, updateCartItemQuantity, getCartGroupedByCompany } from '@/li
 import { getStoredBuyer } from '@/lib/buyer-auth';
 import { getBuyerAddresses, createBuyerAddress, deleteBuyerAddress, type BuyerAddress } from '@/lib/addresses';
 import { getShippingQuote } from '@/lib/marketplace';
+import { PlaceSearch, isPlacesEnabled } from '@/components/geo/PlaceSearch';
 import type { DeliveryOption, FleetType, ShippingQuote } from '@obraya/shared';
 
 const SHIPPING_LABELS: Record<FleetType, string> = {
@@ -50,7 +51,9 @@ export default function CheckoutPage() {
   const [buyerEmail, setBuyerEmail] = React.useState(() => buyer?.email ?? '');
   const [buyerPhone, setBuyerPhone] = React.useState('');
   const [notes, setNotes] = React.useState('');
-  const [address, setAddress] = React.useState({ street: '', city: '', province: '', postalCode: '', notes: '' });
+  const [address, setAddress] = React.useState<{ street: string; city: string; province: string; postalCode: string; notes: string; placeId?: string }>({ street: '', city: '', province: '', postalCode: '', notes: '' });
+  // ADR-028 (rev. 19/11): buscador de direcciones de Google, si está disponible.
+  const { data: placesEnabled = false } = useQuery({ queryKey: ['places-enabled'], queryFn: isPlacesEnabled, staleTime: 5 * 60 * 1000 });
   const [paymentMethod, setPaymentMethod] = React.useState<PaymentMethod>('efectivo');
 
   // Libreta de direcciones del comprador (backlog #3 marketplace-comprador.md)
@@ -64,10 +67,10 @@ export default function CheckoutPage() {
   const [showAddressForm, setShowAddressForm] = React.useState(false);
   const [saveNewAddress, setSaveNewAddress] = React.useState(true);
 
-  function selectSavedAddress(addr: BuyerAddress) {
+  function selectSavedAddress(addr: BuyerAddress, placeId?: string) {
     setSelectedAddressId(addr.id);
     setShowAddressForm(false);
-    setAddress({ street: addr.street, city: addr.city, province: addr.province, postalCode: addr.postalCode, notes: addr.notes ?? '' });
+    setAddress({ street: addr.street, city: addr.city, province: addr.province, postalCode: addr.postalCode, notes: addr.notes ?? '', placeId });
   }
 
   // Preseleccionar la dirección default (o la primera) apenas llegan del backend
@@ -82,7 +85,8 @@ export default function CheckoutPage() {
     mutationFn: createBuyerAddress,
     onSuccess: (addr) => {
       queryClient.invalidateQueries({ queryKey: ['buyer-addresses'] });
-      selectSavedAddress(addr);
+      // Conserva la ubicación de Google de la dirección recién buscada.
+      selectSavedAddress(addr, address.placeId);
     },
   });
 
@@ -100,12 +104,16 @@ export default function CheckoutPage() {
   // carrito. El costo real que se cobra se recalcula server-side al crear
   // cada pedido, así que si esto falla o no hay zona configurada no bloquea.
   const cartGroups = React.useMemo(() => getCartGroupedByCompany(), [cart]);
+  const addressText = [address.street, address.city, address.province].filter((x) => x.trim()).join(', ');
   const { data: shippingQuotes = [] } = useQuery({
-    queryKey: ['shipping-quotes', cartGroups.map((g) => g.companyId).join(','), address.postalCode],
+    queryKey: ['shipping-quotes', cartGroups.map((g) => g.companyId).join(','), address.placeId ?? addressText, address.postalCode],
     queryFn: () => Promise.all(
-      cartGroups.map((g) => getShippingQuote(g.companyId, address.postalCode).catch(() => ({ available: false as const }))),
+      cartGroups.map((g) =>
+        getShippingQuote(g.companyId, { placeId: address.placeId, address: addressText, postalCode: address.postalCode })
+          .catch(() => ({ available: false as const })),
+      ),
     ),
-    enabled: !!address.postalCode.trim() && cartGroups.length > 0,
+    enabled: step >= 1 && (!!address.placeId || !!address.street.trim() || !!address.postalCode.trim()) && cartGroups.length > 0,
   });
   // ADR-028: cada vendedor ofrece una o varias opciones para la zona del
   // comprador; el comprador elige una por vendedor.
@@ -319,12 +327,37 @@ export default function CheckoutPage() {
                         Nueva dirección
                       </label>
                     )}
-                    <Field label="Calle y número *" value={address.street} onChange={(v) => setAddress({ ...address, street: v })} placeholder="Av. Corrientes 1234" />
+                    {placesEnabled && (
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wide mb-1.5">Buscá tu dirección</label>
+                        <PlaceSearch
+                          kind="address"
+                          onSelect={(s, d) =>
+                            setAddress({
+                              ...address,
+                              placeId: s.placeId,
+                              street: d?.street || s.mainText,
+                              city: d?.locality || address.city,
+                              province: d?.province || address.province,
+                              postalCode: d?.postalCode || '',
+                            })
+                          }
+                        />
+                        {address.placeId && (
+                          <p className="text-xs text-green-600 mt-1">Dirección encontrada en Google. Completá piso o depto abajo si hace falta.</p>
+                        )}
+                      </div>
+                    )}
+                    {/* Editar a mano descarta la ubicación de Google (se vuelve a buscar con el texto) */}
+                    <Field label="Calle y número *" value={address.street} onChange={(v) => setAddress({ ...address, street: v, placeId: undefined })} placeholder="Av. Corrientes 1234" />
                     <div className="grid grid-cols-2 gap-4">
-                      <Field label="Ciudad *" value={address.city} onChange={(v) => setAddress({ ...address, city: v })} placeholder="Buenos Aires" />
-                      <Field label="Provincia" value={address.province} onChange={(v) => setAddress({ ...address, province: v })} placeholder="CABA" />
+                      <Field label="Ciudad *" value={address.city} onChange={(v) => setAddress({ ...address, city: v, placeId: undefined })} placeholder="Buenos Aires" />
+                      <Field label="Provincia" value={address.province} onChange={(v) => setAddress({ ...address, province: v, placeId: undefined })} placeholder="CABA" />
                     </div>
-                    <Field label="Código postal" value={address.postalCode} onChange={(v) => setAddress({ ...address, postalCode: v })} placeholder="C1043" />
+                    {/* Sin dirección de Google el CP es lo único que matchea las zonas viejas (y el respaldo si Google falla) */}
+                    {!address.placeId && (
+                      <Field label="Código postal" value={address.postalCode} onChange={(v) => setAddress({ ...address, postalCode: v })} placeholder="C1043" />
+                    )}
                     <Field label="Piso / Depto / Referencias" value={address.notes} onChange={(v) => setAddress({ ...address, notes: v })} placeholder="2° B, timbre García" />
                     <label className="flex items-center gap-2 text-sm text-slate-600">
                       <input

@@ -1,6 +1,6 @@
 # ADR-028: Opciones de envío por zona, asignación por zona y por peso/vehículo
 
-**Estado:** Aceptado
+**Estado:** Aceptado (revisado 2026-11-19, ver al final)
 **Fecha:** 2026-11-19
 **Decidido por:** Fundadores ObraYa (bugs #11 y #12 de QA del 18/11/2026)
 
@@ -99,3 +99,56 @@ pedido en el backoffice muestra un aviso para que lo lleve la flota propia.
 
 - Capacidades aproximadas, configurables solo por código por ahora.
 - Match por código postal exacto (misma limitación que ADR-012).
+
+## Revisión 19/11/2026: ubicación con Google en vez de códigos postales
+
+**Contexto de la revisión.** Matchear por código postal exacto (riesgo
+listado abajo) resultó frágil: el comprador no siempre sabe su CP, un mismo
+barrio tiene varios y el comercio tenía que cargarlos a mano. Se pasó a
+ubicar todo con Google Places API (New).
+
+**Decisión.**
+
+- **Buscador de direcciones** (`modules/geo`, `GooglePlacesService`): el
+  frontend nunca habla con Google; usa el proxy público `/public/places`
+  (`status`, `autocomplete`, `:placeId`), con límite de 60 req/min por IP.
+  La llamada a Google se hace con `GOOGLE_MAPS_SERVER_API_KEY`, así las
+  coordenadas que definen el costo de envío las pone Google y no el cliente.
+- **Configuración de envíos del comercio** (`companies.shipping_config`,
+  `PUT /companies/:id/shipping-config`): dirección del local + "anillos" de
+  distancia (hasta X km, con flota propia y/o tercerizada, costo y tiempo
+  cada una) + retiro en el local, opcionalmente limitado a ciertos barrios.
+  Distancia en línea recta desde el local.
+- **Resolución** (`orders/shipping-resolver.ts`, única fuente de verdad para
+  la cotización y para `OrdersService.create`): si el comercio tiene
+  `shipping_config` con origen, gana el anillo más chico que cubre la
+  dirección (+ retiro si corresponde); si no, se usan las zonas por código
+  postal de arriba, que quedan como respaldo hasta que el comercio
+  reconfigure.
+- **Pedido**: guarda `orders.delivery_geo` (placeId, lat/lng, barrios,
+  provincia, CP y distancia). Si el comprador escribe la dirección a mano, el
+  servidor la geocodifica con Text Search.
+- **Delivery independientes**: eligen **barrios** de Google
+  (`deliveries.areas`, `PUT /delivery-profile/zones` con `areaPlaceIds`).
+  Un pedido es de su zona si alguno de los barrios de `delivery_geo`
+  coincide (sin tildes/mayúsculas y misma provincia). Los `zip_codes` de
+  antes siguen valiendo como respaldo. `GET /public/delivery-areas` se
+  eliminó.
+- **Si Google falla** (clave sin permiso, cuota, caída): todo es
+  best-effort. `GooglePlacesService` se marca no disponible 5 minutos ante un
+  401/403/429/5xx (sin seguir gastando requests), `/public/places/status`
+  pasa a `enabled:false`, la cotización y el pedido usan las zonas por CP, y
+  el checkout pide el código postal siempre que la dirección no venga del
+  buscador.
+
+**Consecuencias de la revisión.**
+
+- **Requisito operativo:** la clave del servidor tiene que tener habilitada
+  la **Places API (New)** (`places.googleapis.com`) en el proyecto de Google
+  Cloud y permitida en sus restricciones de API. Sin eso, los comercios no
+  pueden configurar envíos por distancia ni los repartidores elegir barrios
+  (siguen funcionando las zonas por CP existentes).
+- Costo: Autocomplete por sesión + Place Details por dirección elegida; se
+  cachea 24 h en memoria (5.000 entradas) por placeId/texto.
+- Distancia en línea recta, no por calle: puede subestimar en zonas con
+  ríos/autopistas. Aceptable para el lanzamiento en AMBA.
