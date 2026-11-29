@@ -13,7 +13,7 @@ export default function PrivacidadPage() {
       </Link>
 
       <h1 className="text-3xl font-bold mt-6 mb-2">Política de Privacidad</h1>
-      <p className="text-sm text-slate-500 mb-8">Última actualización: 17 de noviembre de 2026</p>
+      <p className="text-sm text-slate-500 mb-8">Última actualización: 29 de noviembre de 2026</p>
 
       <div className="prose prose-slate max-w-none space-y-6 text-sm leading-relaxed">
         <section>
@@ -50,6 +50,17 @@ export default function PrivacidadPage() {
               AFIP/ARCA.
             </li>
             <li>
+              <strong>Datos de repartidores:</strong> para verificar su
+              identidad antes de habilitarlos a tomar pedidos, a quienes se
+              registran como repartidores les pedimos fecha de nacimiento,
+              CUIL, fotos del DNI, una selfie sosteniendo el DNI y, si usan
+              un vehículo a motor, licencia de conducir y seguro con sus
+              vencimientos; y, para pagarles, los datos de su cuenta
+              bancaria (CBU/CVU o alias). Estos documentos se guardan
+              cifrados, sin acceso público, y solo los ve personal
+              autorizado de ObraYa para la verificación.
+            </li>
+            <li>
               <strong>Datos técnicos:</strong> dirección IP, tipo de
               dispositivo y datos de uso de la plataforma, con fines de
               seguridad y mejora del servicio.
@@ -67,6 +78,10 @@ export default function PrivacidadPage() {
             <li>
               Enviar notificaciones operativas relacionadas con pedidos
               (correo electrónico, notificaciones push).
+            </li>
+            <li>
+              Verificar la identidad y la habilitación de los repartidores y
+              liquidarles sus ganancias.
             </li>
             <li>Prevenir fraude y garantizar la seguridad de la plataforma.</li>
             <li>Dar soporte y responder consultas o reclamos.</li>

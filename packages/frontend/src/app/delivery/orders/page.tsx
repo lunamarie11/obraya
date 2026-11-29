@@ -3,11 +3,11 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, X, Wallet, Banknote } from 'lucide-react';
+import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, X, Wallet, Banknote, ShieldCheck } from 'lucide-react';
 import { PlaceSearch } from '@/components/geo/PlaceSearch';
 import { api, formatARS } from '@/lib/api';
 import { useStoredDelivery, deliveryLogout, VehicleType, VEHICLE_LABELS, capacityLabel } from '@/lib/delivery-auth';
-import type { GeoArea, Order } from '@obraya/shared';
+import type { DeliveryVerificationStatus, GeoArea, Order } from '@obraya/shared';
 
 async function fetchAvailable(): Promise<Order[]> {
   return api.get('/delivery-orders/available').then((r) => r.data);
@@ -76,6 +76,10 @@ export default function DeliveryOrdersPage() {
       <Header delivery={delivery} />
 
       <main className="max-w-2xl mx-auto px-4 sm:px-6 py-6">
+        {profileQuery.data?.orderBlockReason && (
+          <VerificationBanner status={profileQuery.data.verificationStatus} reason={profileQuery.data.orderBlockReason} />
+        )}
+
         {profileQuery.data && (
           <ZonesPanel
             profile={profileQuery.data}
@@ -272,6 +276,32 @@ function LoginPrompt() {
   );
 }
 
+// ADR-030: sin verificación aprobada no ve ni toma pedidos.
+function VerificationBanner({ status, reason }: { status: DeliveryVerificationStatus; reason: string }) {
+  const text = {
+    pending: { title: 'Verificá tu identidad para tomar pedidos', cta: 'Verificar ahora' },
+    in_review: { title: 'Estamos revisando tu documentación', cta: 'Ver estado' },
+    rejected: { title: 'Tenés que corregir tu documentación', cta: 'Ver qué corregir' },
+    // Aprobado pero con licencia o seguro vencidos.
+    approved: { title: reason, cta: 'Actualizar' },
+  }[status];
+  return (
+    <Link
+      href="/delivery/verification"
+      className="flex items-center gap-3 bg-orange-50 border border-orange-200 rounded-2xl p-4 mb-5 hover:bg-orange-100 transition-colors"
+    >
+      <ShieldCheck size={22} className="text-orange-500 shrink-0" />
+      <div className="flex-1">
+        <p className="text-sm font-bold text-slate-900">{text.title}</p>
+        <p className="text-xs text-slate-600">
+          {status === 'approved' ? 'Mientras tanto no vas a ver pedidos disponibles.' : 'Hasta que ObraYa te apruebe no vas a ver pedidos disponibles.'}
+        </p>
+      </div>
+      <span className="text-sm font-bold text-orange-600 whitespace-nowrap">{text.cta}</span>
+    </Link>
+  );
+}
+
 function EmptyState({ tab, noZones }: { tab: 'available' | 'mine'; noZones?: boolean }) {
   if (noZones) {
     return (
@@ -301,6 +331,8 @@ function EmptyState({ tab, noZones }: { tab: 'available' | 'mine'; noZones?: boo
 
 interface DeliveryProfile {
   vehicleType: VehicleType;
+  verificationStatus: DeliveryVerificationStatus;
+  orderBlockReason: string | null;
   zipCodes: string[];
   areas: GeoArea[];
 }

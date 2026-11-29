@@ -45,6 +45,16 @@ resource "aws_instance" "app" {
   }
 
   tags = { Name = "obraya-app" }
+
+  # La AMI sale de "la ultima Amazon Linux 2023" (parametro SSM): cada vez
+  # que AWS publica una nueva, un `terraform apply` RECREABA la instancia,
+  # y con ella Postgres (corre como contenedor en el disco de esta
+  # instancia, ADR-020). Detectado el 2026-11-29 al agregar private_docs.tf.
+  # Actualizar la AMI tiene que ser una decision explicita (taint/replace),
+  # nunca un efecto colateral de otro cambio.
+  lifecycle {
+    ignore_changes = [ami, user_data]
+  }
 }
 
 # IP publica fija: el DNS (app./admin./api.obraya.com.ar) apunta aca, y no

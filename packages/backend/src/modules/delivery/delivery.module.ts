@@ -6,6 +6,11 @@ import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Delivery } from './entities/delivery.entity';
 import { DeliveryLedgerEntry } from './entities/delivery-ledger-entry.entity';
+import { DeliveryDocument } from './entities/delivery-document.entity';
+import { DeliveryVerificationService } from './delivery-verification.service';
+import { DeliveryVerificationAdminController } from './delivery-verification-admin.controller';
+import { PrivateStorageService } from './private-storage.service';
+import { EmailModule } from '../email/email.module';
 import { DeliveryEarningsService } from './delivery-earnings.service';
 import { DeliveryPayoutsAdminController } from './delivery-payouts-admin.controller';
 import { DeliveriesService } from './deliveries.service';
@@ -16,8 +21,9 @@ import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Delivery, DeliveryLedgerEntry]),
+    TypeOrmModule.forFeature([Delivery, DeliveryLedgerEntry, DeliveryDocument]),
     GeoModule,
+    EmailModule,
     PassportModule.register({ defaultStrategy: 'jwt-delivery' }),
     JwtModule.registerAsync({
       imports: [ConfigModule],
@@ -28,8 +34,20 @@ import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
       }),
     }),
   ],
-  controllers: [DeliveryAuthController, DeliveryProfileController, DeliveryPayoutsAdminController],
-  providers: [DeliveriesService, DeliveryAuthService, DeliveryJwtStrategy, DeliveryEarningsService],
-  exports: [DeliveriesService, DeliveryAuthService, DeliveryEarningsService],
+  controllers: [
+    DeliveryAuthController,
+    DeliveryProfileController,
+    DeliveryPayoutsAdminController,
+    DeliveryVerificationAdminController,
+  ],
+  providers: [
+    DeliveriesService,
+    DeliveryAuthService,
+    DeliveryJwtStrategy,
+    DeliveryEarningsService,
+    DeliveryVerificationService,
+    PrivateStorageService,
+  ],
+  exports: [DeliveriesService, DeliveryAuthService, DeliveryEarningsService, DeliveryVerificationService],
 })
 export class DeliveryModule {}

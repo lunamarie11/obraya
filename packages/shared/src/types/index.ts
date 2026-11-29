@@ -345,8 +345,56 @@ export interface DeliveryBalanceRow {
   payoutCbu: string | null;
   payoutAlias: string | null;
   payoutHolderName: string | null;
+  verificationStatus: DeliveryVerificationStatus;
   balance: number;
   earnedTotal: number;
   cashCollectedTotal: number;
   lastPayoutAt: string | null;
+}
+
+// ─── Verificación de repartidores independientes (ADR-030) ──────────────────
+
+export type DeliveryVerificationStatus = 'pending' | 'in_review' | 'approved' | 'rejected';
+
+export type DeliveryDocumentType = 'dni_front' | 'dni_back' | 'selfie' | 'driver_license' | 'vehicle_insurance';
+
+export interface DeliveryVerificationRequirement {
+  type: DeliveryDocumentType;
+  label: string;
+  needsExpiry: boolean;
+  document: {
+    id: string;
+    contentType: string;
+    sizeBytes: number;
+    originalName: string | null;
+    expiresAt: string | null;
+    expired: boolean;
+    uploadedAt: string;
+  } | null;
+}
+
+export interface DeliveryVerificationState {
+  status: DeliveryVerificationStatus;
+  rejectionReason: string | null;
+  submittedAt: string | null;
+  vehicleType: string;
+  birthDate: string | null;
+  cuil: string | null;
+  requirements: DeliveryVerificationRequirement[];
+  missing: string[];
+  canSubmit: boolean;
+}
+
+export interface DeliveryVerificationAdminView extends DeliveryVerificationState {
+  delivery: {
+    id: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+    phone: string | null;
+    licensePlate: string | null;
+    createdAt: string;
+  };
+  verifiedAt: string | null;
+  verifiedBy: string | null;
 }

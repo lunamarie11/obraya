@@ -1,4 +1,20 @@
-import { Body, Controller, DefaultValuePipe, Get, NotFoundException, ParseIntPipe, Put, Query, UseGuards } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  DefaultValuePipe,
+  Get,
+  NotFoundException,
+  Param,
+  ParseIntPipe,
+  Post,
+  Put,
+  Query,
+  UploadedFile,
+  UseGuards,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { DeliveriesService } from './deliveries.service';
 import { DeliveryJwtAuthGuard } from './guards/delivery-jwt-auth.guard';
@@ -6,6 +22,9 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { UpdateDeliveryAreasDto } from './dto/update-delivery-zones.dto';
 import { UpdatePayoutInfoDto } from './dto/update-payout-info.dto';
 import { DeliveryEarningsService } from './delivery-earnings.service';
+import { DeliveryVerificationService } from './delivery-verification.service';
+import { UpdateVerificationDetailsDto } from './dto/verification.dto';
+import { DeliveryDocumentType, MAX_DOCUMENT_BYTES } from './verification-rules';
 
 // Perfil del delivery independiente (ver ADR-026/ADR-028).
 @ApiTags('delivery-profile')
@@ -16,6 +35,7 @@ export class DeliveryProfileController {
   constructor(
     private readonly deliveriesService: DeliveriesService,
     private readonly earnings: DeliveryEarningsService,
+    private readonly verification: DeliveryVerificationService,
   ) {}
 
   @Get()
@@ -29,6 +49,9 @@ export class DeliveryProfileController {
       lastName: d.lastName,
       vehicleType: d.vehicleType,
       isAvailable: d.isAvailable,
+      verificationStatus: d.verificationStatus,
+      // ADR-030: por qué no ve pedidos (sin verificar, en revisión, licencia/seguro vencidos).
+      orderBlockReason: await this.verification.orderBlockReason(d.id),
       zipCodes: d.zipCodes ?? [],
       areas: d.areas ?? [],
       payoutInfo: {
@@ -60,5 +83,37 @@ export class DeliveryProfileController {
   @ApiOperation({ summary: 'Datos para cobrar (CUIL, titular, CBU/CVU o alias)' })
   async updatePayoutInfo(@CurrentUser() user: any, @Body() dto: UpdatePayoutInfoDto) {
     return this.deliveriesService.updatePayoutInfo(user.id, dto);
+  }
+
+  // ── Verificación (ADR-030) ──────────────────────────────────────────────
+
+  @Get('verification')
+  @ApiOperation({ summary: 'Estado de la verificación y documentos cargados' })
+  async verificationStatus(@CurrentUser() user: any) {
+    return this.verification.getStatus(user.id);
+  }
+
+  @Put('verification/details')
+  @ApiOperation({ summary: 'Fecha de nacimiento y CUIL' })
+  async verificationDetails(@CurrentUser() user: any, @Body() dto: UpdateVerificationDetailsDto) {
+    return this.verification.updateDetails(user.id, dto);
+  }
+
+  @Post('verification/documents/:type')
+  @ApiOperation({ summary: 'Subir un documento (JPG, PNG, WEBP o PDF, hasta 8 MB)' })
+  @UseInterceptors(FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: MAX_DOCUMENT_BYTES, files: 1 } }))
+  async uploadDocument(
+    @CurrentUser() user: any,
+    @Param('type') type: DeliveryDocumentType,
+    @UploadedFile() file: Express.Multer.File,
+    @Body('expiresAt') expiresAt?: string,
+  ) {
+    return this.verification.uploadDocument(user.id, type, file, expiresAt);
+  }
+
+  @Post('verification/submit')
+  @ApiOperation({ summary: 'Mandar la documentación a revisión' })
+  async submitVerification(@CurrentUser() user: any) {
+    return this.verification.submit(user.id);
   }
 }

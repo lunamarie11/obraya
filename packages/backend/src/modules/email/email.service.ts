@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses';
-import { OrderEmailData, renderOrderStatusEmail } from './order-email.template';
+import { OrderEmailData, escapeHtml, renderOrderStatusEmail } from './order-email.template';
 
 // Ver ADR-011: email transaccional via AWS SES. Best-effort, mismo patron que
 // NotificationsService (FCM) y AfipService: si faltan credenciales, el
@@ -91,6 +91,35 @@ export class EmailService implements OnModuleInit {
       <p>Revisa y aproba desde el panel de SuperAdmin.</p>
     `;
     await this.sendEmail(to, `Nueva empresa pendiente de aprobacion: ${companyName}`, html);
+  }
+
+  // ADR-030: verificación de repartidores.
+  async sendDeliveryVerificationSubmittedAlert(to: string, deliveryName: string, deliveryEmail: string): Promise<void> {
+    const url = `${this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:3002'}/superadmin/deliveries`;
+    const html = `
+      <p>El repartidor <strong>${escapeHtml(deliveryName)}</strong> (${escapeHtml(deliveryEmail)}) mandó su documentación para verificar.</p>
+      <p><a href="${escapeHtml(url)}">Revisala en el panel de SuperAdmin</a>.</p>
+    `;
+    await this.sendEmail(to, `Repartidor para verificar: ${deliveryName}`, html);
+  }
+
+  async sendDeliveryVerificationApprovedEmail(to: string, firstName: string): Promise<void> {
+    const url = `${this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:3002'}/delivery/orders`;
+    const html = `
+      <p>Hola ${escapeHtml(firstName)}, revisamos tu documentación y <strong>tu cuenta de repartidor quedó aprobada</strong>.</p>
+      <p>Ya podés ver y tomar pedidos de tus barrios: <a href="${escapeHtml(url)}">entrar a ObraYa Delivery</a>.</p>
+    `;
+    await this.sendEmail(to, 'Tu cuenta de repartidor fue aprobada', html);
+  }
+
+  async sendDeliveryVerificationRejectedEmail(to: string, firstName: string, reason: string): Promise<void> {
+    const url = `${this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:3002'}/delivery/verification`;
+    const html = `
+      <p>Hola ${escapeHtml(firstName)}, revisamos tu documentación y necesitamos que corrijas algo antes de aprobar tu cuenta:</p>
+      <p style="padding:12px;background:#fff7ed;border-radius:8px;">${escapeHtml(reason)}</p>
+      <p><a href="${escapeHtml(url)}">Corregí y volvé a mandarla</a>.</p>
+    `;
+    await this.sendEmail(to, 'Revisá tu documentación de repartidor', html);
   }
 
   async sendInviteEmail(to: string, companyName: string, inviteLink: string): Promise<void> {

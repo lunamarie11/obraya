@@ -38,3 +38,8 @@ output "instance_id" {
   description = "Para conectarse via SSM Session Manager: aws ssm start-session --target <este-valor>"
   value       = aws_instance.app.id
 }
+
+output "private_docs_bucket" {
+  description = "Bucket privado de documentos de repartidores (AWS_S3_PRIVATE_BUCKET, ver ADR-030)"
+  value       = aws_s3_bucket.private_docs.bucket
+}

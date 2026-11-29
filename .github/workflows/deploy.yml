@@ -19,6 +19,13 @@ permissions:
   id-token: write
   contents: read
 
+# Un deploy a la vez: dos corriendo juntos se pisan (docker-compose up y
+# migraciones en simultaneo). El siguiente espera en cola, no cancela al que
+# esta corriendo (cortar una migracion a la mitad es peor).
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
 env:
   AWS_REGION: sa-east-1
   ECR_REGISTRY: 083664493768.dkr.ecr.sa-east-1.amazonaws.com
@@ -115,6 +122,14 @@ jobs:
               chmod 600 .env.backend.tmp && mv .env.backend.tmp .env.backend && \
               echo 'clave de Google sincronizada'; \
             else echo 'clave de Google sin cargar en Secrets Manager, se omite'; fi"
+
+          # ADR-030: bucket privado de documentos de repartidores (nombre fijo,
+          # ver infra/terraform/private_docs.tf). Idempotente.
+          run_remote "cd /opt/obraya && touch .env.backend && \
+            grep -v '^AWS_S3_PRIVATE_BUCKET=' .env.backend > .env.backend.tmp || true; \
+            echo 'AWS_S3_PRIVATE_BUCKET=obraya-private-docs-production' >> .env.backend.tmp && \
+            chmod 600 .env.backend.tmp && mv .env.backend.tmp .env.backend && \
+            echo 'bucket privado sincronizado'"
 
           run_remote "cd /opt/obraya && \
             export ECR_BACKEND_IMAGE=${ECR_REGISTRY}/obraya-backend:${{ steps.vars.outputs.sha }} && \

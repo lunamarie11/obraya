@@ -37,6 +37,7 @@ import { VEHICLE_CAPACITY_KG, LARGE_ORDER_MIN_CAPACITY_KG, canVehicleCarry } fro
 import { VehicleType } from '../logistics/entities/driver.entity';
 import { DeliveriesService } from '../delivery/deliveries.service';
 import { DeliveryEarningsService, DeliveryPayQuote } from '../delivery/delivery-earnings.service';
+import { DeliveryVerificationService } from '../delivery/delivery-verification.service';
 import { UserRole } from '../users/entities/company-user.entity';
 
 @Injectable()
@@ -57,6 +58,7 @@ export class OrdersService {
     private readonly pricesService: PricesService,
     private readonly deliveriesService: DeliveriesService,
     private readonly deliveryEarnings: DeliveryEarningsService,
+    private readonly deliveryVerification: DeliveryVerificationService,
     private readonly places: GooglePlacesService,
     private readonly dataSource: DataSource,
     private readonly stockService: StockService,
@@ -549,6 +551,8 @@ export class OrdersService {
   async findAvailableForDelivery(deliveryId: string): Promise<Order[]> {
     const delivery = await this.deliveriesService.findById(deliveryId);
     if (!delivery?.areas?.length && !delivery?.zipCodes?.length) return [];
+    // ADR-030: sin verificación aprobada (o con licencia/seguro vencidos) no ve pedidos.
+    if (await this.deliveryVerification.orderBlockReason(deliveryId)) return [];
     const orders = await this.orderRepo
       .createQueryBuilder('order')
       .leftJoinAndSelect('order.items', 'items')
@@ -596,6 +600,9 @@ export class OrdersService {
       this.deliveriesService.findById(deliveryId),
     ]);
     if (!order) throw new NotFoundException('Pedido no encontrado');
+    // ADR-030: el bloqueo por verificación va en el servidor, no solo en la UI.
+    const blocked = await this.deliveryVerification.orderBlockReason(deliveryId);
+    if (blocked) throw new ForbiddenException(blocked);
     const reason = this.deliveryIneligibilityReason(order, delivery ?? {});
     if (reason) throw new ForbiddenException(reason);
 

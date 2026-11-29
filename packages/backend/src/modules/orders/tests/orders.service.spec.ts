@@ -21,6 +21,7 @@ import { Product } from '../../products/entities/product.entity';
 import { PricesService } from '../../prices/prices.service';
 import { DeliveriesService } from '../../delivery/deliveries.service';
 import { DeliveryEarningsService } from '../../delivery/delivery-earnings.service';
+import { DeliveryVerificationService } from '../../delivery/delivery-verification.service';
 import { PaymentMethod } from '../entities/order.entity';
 import { VehicleType } from '../../logistics/entities/driver.entity';
 import { UserRole } from '../../users/entities/company-user.entity';
@@ -148,6 +149,9 @@ const mockDataSource = {
 const deliveryEarnings = new DeliveryEarningsService({} as any, {} as any, {} as any, { get: () => '10' } as any);
 const recordDeliveredSpy = jest.spyOn(deliveryEarnings, 'recordDelivered').mockResolvedValue(undefined);
 
+// ADR-030: aprobado por default; los tests de bloqueo lo cambian.
+const mockDeliveryVerification = { orderBlockReason: jest.fn().mockResolvedValue(null) };
+
 // ADR-028 (rev. 19/11): Google deshabilitado por default; cada test lo habilita.
 const mockPlacesService = {
   isEnabled: jest.fn().mockReturnValue(false),
@@ -172,6 +176,7 @@ describe('OrdersService', () => {
         { provide: PricesService, useValue: mockPricesService },
         { provide: DeliveriesService, useValue: mockDeliveriesService },
         { provide: DeliveryEarningsService, useValue: deliveryEarnings },
+        { provide: DeliveryVerificationService, useValue: mockDeliveryVerification },
         { provide: DataSource, useValue: mockDataSource },
         { provide: StockService, useValue: mockStockService },
         { provide: PaymentsService, useValue: mockPaymentsService },
@@ -689,6 +694,21 @@ describe('OrdersService', () => {
         ]);
         const res = await service.findAvailableForDelivery('d1');
         expect(res.map((o) => o.id)).toEqual(['ok']);
+      });
+
+      it('sin verificación aprobada no ve pedidos (ADR-030)', async () => {
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.AUTO, zipCodes: ['1173'] });
+        mockDeliveryVerification.orderBlockReason.mockResolvedValueOnce('Para tomar pedidos primero tenés que verificar tu identidad');
+        expect(await service.findAvailableForDelivery('d1')).toEqual([]);
+        // Corta antes de consultar pedidos.
+        expect(qb.getMany).not.toHaveBeenCalled();
+      });
+
+      it('sin verificación aprobada no puede reclamar aunque conozca el id (ADR-030)', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(despachado({ id: 'ok' }));
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.AUTO, zipCodes: ['1173'] });
+        mockDeliveryVerification.orderBlockReason.mockResolvedValueOnce('Licencia de conducir: venció');
+        await expect(service.claimOrderForDelivery('ok', 'd1')).rejects.toThrow('Licencia de conducir: venció');
       });
 
       it('cada pedido disponible muestra cuánto gana el repartidor (ADR-029)', async () => {

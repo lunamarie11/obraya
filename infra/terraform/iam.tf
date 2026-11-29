@@ -35,6 +35,13 @@ data "aws_iam_policy_document" "app_permissions" {
     resources = [aws_s3_bucket.storage.arn]
   }
 
+  # Documentos de repartidores (ver private_docs.tf / ADR-030).
+  statement {
+    sid       = "S3PrivateDocs"
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.private_docs.arn}/*"]
+  }
+
   # Backups de Postgres (ver backups.tf / docs/backlog-salida-produccion.md
   # punto 4) -- bucket separado del de storage de imagenes.
   statement {

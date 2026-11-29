@@ -140,6 +140,7 @@ export class DeliveryEarningsService {
         'd.phone AS phone',
         'd.vehicle_type AS "vehicleType"',
         'd.is_active AS "isActive"',
+        'd.verification_status AS "verificationStatus"',
         'd.cuil AS cuil',
         'd.payout_cbu AS "payoutCbu"',
         'd.payout_alias AS "payoutAlias"',

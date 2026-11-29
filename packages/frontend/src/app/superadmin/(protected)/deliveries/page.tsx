@@ -1,12 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { clsx } from 'clsx';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
-import { Copy, Loader2, X } from 'lucide-react';
-import type { DeliveryBalanceRow, DeliveryEarningsSummary, DeliveryLedgerEntryType } from '@obraya/shared';
+import { Copy, ExternalLink, Loader2, X } from 'lucide-react';
+import type {
+  DeliveryBalanceRow,
+  DeliveryEarningsSummary,
+  DeliveryLedgerEntryType,
+  DeliveryVerificationAdminView,
+  DeliveryVerificationStatus,
+} from '@obraya/shared';
 import { api, formatARS } from '@/lib/api';
 
 // ADR-029: liquidación de repartidores independientes. ObraYa les paga por
@@ -29,6 +35,19 @@ const ENTRY_LABELS: Record<DeliveryLedgerEntryType, string> = {
   adjustment: 'Ajuste',
 };
 
+// ADR-030
+const VERIFICATION_LABELS: Record<DeliveryVerificationStatus, { label: string; cls: string }> = {
+  pending: { label: 'Sin documentación', cls: 'bg-slate-700/50 text-slate-400 border-slate-600' },
+  in_review: { label: 'Para revisar', cls: 'bg-blue-500/10 text-blue-400 border-blue-500/20' },
+  approved: { label: 'Verificado', cls: 'bg-green-500/10 text-green-400 border-green-500/20' },
+  rejected: { label: 'Rechazado', cls: 'bg-amber-500/10 text-amber-400 border-amber-500/20' },
+};
+
+function VerificationChip({ status }: { status: DeliveryVerificationStatus }) {
+  const v = VERIFICATION_LABELS[status] ?? VERIFICATION_LABELS.pending;
+  return <span className={clsx('inline-flex px-2 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap', v.cls)}>{v.label}</span>;
+}
+
 function apiError(err: any): string {
   const msg = err?.response?.data?.message;
   if (Array.isArray(msg)) return msg.join('. ');
@@ -37,12 +56,15 @@ function apiError(err: any): string {
 
 export default function DeliveriesPayoutsPage() {
   const [selected, setSelected] = useState<DeliveryBalanceRow | null>(null);
+  const [onlyReview, setOnlyReview] = useState(false);
 
   const { data: rows = [], isLoading } = useQuery({
     queryKey: ['admin-delivery-balances'],
     queryFn: () => api.get('/admin/deliveries/balances').then((r) => r.data as DeliveryBalanceRow[]),
   });
 
+  const toReview = rows.filter((r) => r.verificationStatus === 'in_review').length;
+  const visible = onlyReview ? rows.filter((r) => r.verificationStatus === 'in_review') : rows;
   const toPay = rows.filter((r) => r.balance > 0).reduce((s, r) => s + r.balance, 0);
   const toCollect = rows.filter((r) => r.balance < 0).reduce((s, r) => s - r.balance, 0);
 
@@ -65,6 +87,21 @@ export default function DeliveriesPayoutsPage() {
           </div>
         </div>
 
+        <div className="flex gap-2">
+          <button
+            onClick={() => setOnlyReview(false)}
+            className={clsx('text-xs font-semibold rounded-lg px-3 py-1.5', !onlyReview ? 'bg-orange-500 text-white' : 'bg-slate-800 text-slate-300')}
+          >
+            Todos
+          </button>
+          <button
+            onClick={() => setOnlyReview(true)}
+            className={clsx('text-xs font-semibold rounded-lg px-3 py-1.5', onlyReview ? 'bg-orange-500 text-white' : 'bg-slate-800 text-slate-300')}
+          >
+            Para verificar ({toReview})
+          </button>
+        </div>
+
         <div className="bg-slate-800 border border-slate-700 rounded-xl overflow-x-auto">
           {isLoading ? (
             <div className="p-8 text-center text-slate-500 text-sm">Cargando repartidores...</div>
@@ -74,17 +111,20 @@ export default function DeliveriesPayoutsPage() {
             <table className="w-full text-sm">
               <thead className="border-b border-slate-700">
                 <tr>
-                  {['Repartidor', 'Cuenta para pagar', 'Ganado', 'Saldo', 'Último pago', ''].map((h) => (
+                  {['Repartidor', 'Verificación', 'Cuenta para pagar', 'Ganado', 'Saldo', 'Último pago', ''].map((h) => (
                     <th key={h} className="text-left px-4 py-3 text-xs font-medium text-slate-400 whitespace-nowrap">{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-700">
-                {rows.map((r) => (
+                {visible.map((r) => (
                   <tr key={r.id} className="hover:bg-slate-700/30 transition-colors">
                     <td className="px-4 py-3">
                       <p className="text-white font-medium whitespace-nowrap">{r.firstName} {r.lastName}</p>
                       <p className="text-xs text-slate-500">{r.email} · {r.vehicleType}</p>
+                    </td>
+                    <td className="px-4 py-3">
+                      <VerificationChip status={r.verificationStatus} />
                     </td>
                     <td className="px-4 py-3 text-xs">
                       {r.payoutAlias || r.payoutCbu ? (
@@ -205,6 +245,8 @@ function DeliveryPanel({ row, onClose }: { row: DeliveryBalanceRow; onClose: () 
             </p>
           </div>
 
+          <VerificationSection deliveryId={row.id} />
+
           <div className="bg-slate-800 border border-slate-700 rounded-xl p-4 space-y-3">
             <p className="text-sm font-semibold text-white">Registrar</p>
             <div className="grid grid-cols-3 gap-1">
@@ -310,5 +352,199 @@ function Field({
         inputMode={inputMode}
       />
     </label>
+  );
+}
+
+// ADR-030: datos y documentos del repartidor; aprobar o rechazar con motivo.
+function VerificationSection({ deliveryId }: { deliveryId: string }) {
+  const qc = useQueryClient();
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState('');
+  const [opening, setOpening] = useState<string | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ url: string; contentType: string; label: string } | null>(null);
+
+  const query = useQuery({
+    queryKey: ['admin-delivery-verification', deliveryId],
+    queryFn: () => api.get(`/admin/deliveries/${deliveryId}/verification`).then((r) => r.data as DeliveryVerificationAdminView),
+  });
+
+  const review = useMutation({
+    mutationFn: (body: { decision: 'approve' | 'reject'; reason?: string }) =>
+      api.post(`/admin/deliveries/${deliveryId}/verification/review`, body),
+    onSuccess: (res) => {
+      qc.setQueryData(['admin-delivery-verification', deliveryId], res.data);
+      qc.invalidateQueries({ queryKey: ['admin-delivery-balances'] });
+      setRejecting(false);
+      setReason('');
+    },
+  });
+
+  // Los documentos no tienen URL pública: se piden con la sesión de admin y
+  // se muestran en un visor dentro del panel (sin pop-ups, que el navegador
+  // suele bloquear).
+  const openDocument = async (docId: string, label: string) => {
+    setOpening(docId);
+    setFileError(null);
+    try {
+      const res = await api.get(`/admin/deliveries/${deliveryId}/documents/${docId}/file`, { responseType: 'blob' });
+      const blob = res.data as Blob;
+      if (preview) URL.revokeObjectURL(preview.url);
+      setPreview({ url: URL.createObjectURL(blob), contentType: blob.type, label });
+    } catch {
+      setFileError('No se pudo abrir el documento.');
+    } finally {
+      setOpening(null);
+    }
+  };
+
+  const closePreview = () => {
+    if (preview) URL.revokeObjectURL(preview.url);
+    setPreview(null);
+  };
+
+  useEffect(() => {
+    if (!preview) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        URL.revokeObjectURL(preview.url);
+        setPreview(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [preview]);
+
+  const v = query.data;
+  if (query.isLoading || !v) return <p className="text-xs text-slate-500">Cargando verificación...</p>;
+
+  return (
+    <div className="bg-slate-800 border border-slate-700 rounded-xl p-4 space-y-3">
+      <div className="flex items-center justify-between">
+        <p className="text-sm font-semibold text-white">Verificación</p>
+        <VerificationChip status={v.status} />
+      </div>
+
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
+        <dt className="text-slate-500">Nacimiento</dt>
+        <dd className="text-slate-200">{v.birthDate ? v.birthDate.split('-').reverse().join('/') : '—'}</dd>
+        <dt className="text-slate-500">CUIL</dt>
+        <dd className="text-slate-200">{v.cuil ?? '—'}</dd>
+        <dt className="text-slate-500">Vehículo</dt>
+        <dd className="text-slate-200">{v.vehicleType}{v.delivery.licensePlate ? ` · ${v.delivery.licensePlate}` : ''}</dd>
+        <dt className="text-slate-500">Teléfono</dt>
+        <dd className="text-slate-200">{v.delivery.phone ?? '—'}</dd>
+      </dl>
+
+      <ul className="divide-y divide-slate-700">
+        {v.requirements.map((r) => (
+          <li key={r.type} className="py-2 flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-sm text-slate-200">{r.label}</p>
+              <p className={clsx('text-[11px]', r.document?.expired ? 'text-amber-400' : 'text-slate-500')}>
+                {!r.document
+                  ? 'No cargado'
+                  : r.document.expiresAt
+                    ? `${r.document.expired ? 'Vencido' : 'Vence'} el ${r.document.expiresAt.split('-').reverse().join('/')}`
+                    : `Cargado el ${format(new Date(r.document.uploadedAt), 'd MMM', { locale: es })}`}
+              </p>
+            </div>
+            {r.document && (
+              <button
+                onClick={() => openDocument(r.document!.id, r.label)}
+                disabled={opening === r.document.id}
+                className="text-xs font-semibold text-orange-400 hover:text-orange-300 inline-flex items-center gap-1"
+              >
+                {opening === r.document.id ? <Loader2 size={12} className="animate-spin" /> : <ExternalLink size={12} />}
+                Ver
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {fileError && <p className="text-xs text-red-400">{fileError}</p>}
+
+      {preview && (
+        <div className="fixed inset-0 z-40 bg-black/80 flex flex-col" onClick={closePreview}>
+          <div className="flex items-center justify-between px-4 h-12 text-white" onClick={(e) => e.stopPropagation()}>
+            <p className="text-sm font-semibold">{preview.label}</p>
+            <div className="flex items-center gap-4">
+              <a href={preview.url} target="_blank" rel="noreferrer" className="text-xs text-orange-300 hover:text-orange-200">
+                Abrir en otra pestaña
+              </a>
+              <button onClick={closePreview} aria-label="Cerrar" className="text-slate-300 hover:text-white">
+                <X size={18} />
+              </button>
+            </div>
+          </div>
+          <div className="flex-1 min-h-0 flex items-center justify-center p-4" onClick={(e) => e.stopPropagation()}>
+            {preview.contentType === 'application/pdf' ? (
+              <iframe src={preview.url} title={preview.label} className="w-full h-full max-w-4xl bg-white rounded-lg" />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={preview.url} alt={preview.label} className="max-w-full max-h-full object-contain rounded-lg" />
+            )}
+          </div>
+        </div>
+      )}
+
+      {v.status === 'rejected' && v.rejectionReason && (
+        <p className="text-xs text-amber-400">Motivo del rechazo: {v.rejectionReason}</p>
+      )}
+      {v.verifiedBy && (
+        <p className="text-[11px] text-slate-500">
+          {v.status === 'approved' ? 'Aprobado' : 'Revisado'} por {v.verifiedBy}
+          {v.verifiedAt ? ` el ${format(new Date(v.verifiedAt), 'd MMM yyyy', { locale: es })}` : ''}
+        </p>
+      )}
+
+      {review.isError && <p className="text-xs text-red-400">{apiError(review.error)}</p>}
+
+      {(v.status === 'in_review' || v.status === 'approved') && !rejecting && (
+        <div className="flex gap-2">
+          {v.status === 'in_review' && (
+            <button
+              onClick={() => review.mutate({ decision: 'approve' })}
+              disabled={review.isPending || v.missing.length > 0}
+              className="flex-1 py-2 rounded-lg bg-green-600 text-white text-sm font-semibold disabled:opacity-50"
+            >
+              Aprobar
+            </button>
+          )}
+          <button
+            onClick={() => setRejecting(true)}
+            className="flex-1 py-2 rounded-lg bg-slate-700 text-amber-300 text-sm font-semibold"
+          >
+            {v.status === 'approved' ? 'Suspender' : 'Rechazar'}
+          </button>
+        </div>
+      )}
+      {rejecting && (
+        <div className="space-y-2">
+          <textarea
+            className="w-full bg-slate-700 border border-slate-600 rounded-lg px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-orange-500"
+            rows={3}
+            placeholder="Motivo (lo ve el repartidor). Ej: la selfie está borrosa, volvé a sacarla con buena luz."
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+          />
+          <div className="flex gap-2">
+            <button onClick={() => setRejecting(false)} className="flex-1 py-2 rounded-lg bg-slate-700 text-slate-300 text-sm">
+              Cancelar
+            </button>
+            <button
+              onClick={() => review.mutate({ decision: 'reject', reason })}
+              disabled={review.isPending || !reason.trim()}
+              className="flex-1 py-2 rounded-lg bg-amber-600 text-white text-sm font-semibold disabled:opacity-50"
+            >
+              Confirmar
+            </button>
+          </div>
+        </div>
+      )}
+      {v.status === 'in_review' && v.missing.length > 0 && (
+        <p className="text-[11px] text-amber-400">No se puede aprobar: falta {v.missing.join(', ')}.</p>
+      )}
+    </div>
   );
 }

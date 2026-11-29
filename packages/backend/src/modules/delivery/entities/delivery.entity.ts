@@ -7,6 +7,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { VehicleType } from '../../logistics/entities/driver.entity';
+import { DeliveryVerificationStatus } from '../verification-rules';
 
 // Repartidor independiente del marketplace (no empleado de ninguna
 // empresa), con login propio -- ver ADR-026. No confundir con `Driver`
@@ -56,6 +57,32 @@ export class Delivery {
   // Google. Reemplaza a zipCodes (que queda como respaldo).
   @Column({ type: 'jsonb', default: () => "'[]'" })
   areas: GeoArea[];
+
+  // ADR-030: verificación de identidad. Solo `approved` puede tomar pedidos.
+  @Column({
+    name: 'verification_status',
+    type: 'enum',
+    enum: DeliveryVerificationStatus,
+    enumName: 'delivery_verification_status_enum',
+    default: DeliveryVerificationStatus.PENDING,
+  })
+  verificationStatus: DeliveryVerificationStatus;
+
+  @Column({ name: 'birth_date', type: 'date', nullable: true })
+  birthDate: string | null;
+
+  @Column({ name: 'verification_rejection_reason', type: 'varchar', length: 500, nullable: true })
+  verificationRejectionReason: string | null;
+
+  @Column({ name: 'verification_submitted_at', type: 'timestamptz', nullable: true })
+  verificationSubmittedAt: Date | null;
+
+  @Column({ name: 'verified_at', type: 'timestamptz', nullable: true })
+  verifiedAt: Date | null;
+
+  // Email del SuperAdmin que aprobó o rechazó.
+  @Column({ name: 'verified_by', type: 'varchar', length: 200, nullable: true })
+  verifiedBy: string | null;
 
   // ADR-029: datos para que ObraYa le transfiera sus ganancias.
   @Column({ type: 'varchar', length: 11, nullable: true })

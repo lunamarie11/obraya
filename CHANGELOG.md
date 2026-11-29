@@ -4,6 +4,42 @@ Cada cambio importante del proyecto se documenta aqui. Las decisiones arquitecto
 
 ---
 
+## [0.41.0] - 2026-11-29
+
+### Feature: verificación de repartidores independientes (ver ADR-030)
+
+- **Sin verificación aprobada no se reparte:** el repartidor no ve pedidos y
+  el servidor rechaza el reclamo (403). Estados `pending` → `in_review` →
+  `approved` / `rejected` (con motivo). Los repartidores existentes quedan en
+  `pending`.
+- **Qué se pide:** fecha de nacimiento (18+), CUIL (con dígito verificador),
+  DNI frente y dorso, selfie con el DNI; con vehículo a motor, además
+  licencia y seguro con vencimiento. Si vencen, deja de ver pedidos hasta
+  subir el vigente. Cambiar un documento de un aprobado lo vuelve a revisión.
+- **Archivos:** JPG, PNG, WEBP o PDF hasta 8 MB, validados por contenido.
+  Se guardan en un **bucket S3 privado nuevo** (`obraya-private-docs-production`,
+  `infra/terraform/private_docs.tf`), sin URL pública; el backend se los
+  devuelve solo al SuperAdmin y registra quién vio cada uno.
+- **Repartidor:** pantalla `/delivery/verification` y aviso en la de pedidos
+  con el motivo del bloqueo.
+- **ObraYa:** en `/superadmin/deliveries`, columna y filtro "Para verificar",
+  visor de documentos dentro del panel, aprobar o rechazar/suspender con
+  motivo. Mails: aviso a `ADMIN_NOTIFICATION_EMAIL` cuando alguien manda su
+  documentación, y al repartidor cuando se aprueba o rechaza.
+- Migración `1790840000000-DeliveryVerification`. Política de privacidad
+  actualizada con este tratamiento de datos.
+
+### Infra
+
+- **`terraform apply` ya no puede recrear el servidor de producción por
+  accidente:** la instancia tomaba "la última AMI de Amazon Linux" y, como
+  AWS publicó una nueva, el plan quería reemplazarla (con la base de datos
+  adentro). Ahora `ami` y `user_data` se ignoran; actualizarlos es una
+  decisión explícita.
+- **Deploys en cola:** el workflow de deploy tiene `concurrency`, así dos
+  pushes seguidos no se pisan.
+- El deploy sincroniza `AWS_S3_PRIVATE_BUCKET` en el servidor.
+
 ## [0.40.0] - 2026-11-29
 
 ### Feature: ganancias y liquidación de repartidores independientes (ver ADR-029)

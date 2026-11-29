@@ -38,4 +38,6 @@ export const storageConfig = registerAs('storage', () => ({
   s3Bucket: process.env.AWS_S3_BUCKET,
   s3Region: process.env.AWS_S3_REGION,
   cloudfrontDomain: process.env.AWS_CLOUDFRONT_DOMAIN,
+  // ADR-030: bucket PRIVADO (sin CDN) para documentos de repartidores.
+  s3PrivateBucket: process.env.AWS_S3_PRIVATE_BUCKET,
 }));
