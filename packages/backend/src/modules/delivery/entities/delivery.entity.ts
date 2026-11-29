@@ -97,6 +97,10 @@ export class Delivery {
   @Column({ name: 'payout_holder_name', type: 'varchar', length: 150, nullable: true })
   payoutHolderName: string | null;
 
+  // ADR-034: token de la app nativa ObraYa Delivery (ExponentPushToken[...]).
+  @Column({ name: 'expo_push_token', type: 'varchar', length: 200, nullable: true })
+  expoPushToken: string | null;
+
   // ADR-031: último mail de "pedido nuevo" (máximo uno cada 15 minutos).
   @Column({ name: 'last_order_alert_email_at', type: 'timestamptz', nullable: true })
   lastOrderAlertEmailAt: Date | null;

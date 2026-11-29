@@ -13,7 +13,7 @@ const NOW = new Date('2026-11-29T15:00:00Z');
 const ALERT = { orderId: 'o1', area: 'Almagro', earning: 80000, weightLabel: '100 kg' };
 const sub = (id: string, deliveryId: string) => ({ id, deliveryId, endpoint: `https://fcm.googleapis.com/fcm/send/${id}`, p256dh: 'k', auth: 'a' });
 
-function setup({ vapid = true, subs = [] as any[], emailable = [] as any[] } = {}) {
+function setup({ vapid = true, subs = [] as any[], emailable = [] as any[], natives = [] as any[] } = {}) {
   const subscriptionRepo = {
     find: jest.fn(async () => subs),
     findOne: jest.fn(async () => null),
@@ -23,7 +23,11 @@ function setup({ vapid = true, subs = [] as any[], emailable = [] as any[] } = {
     delete: jest.fn(),
     count: jest.fn(async () => subs.length),
   };
-  const deliveryRepo = { find: jest.fn(async () => emailable), update: jest.fn() };
+  // ADR-034: la consulta de tokens nativos filtra por expoPushToken.
+  const deliveryRepo = {
+    find: jest.fn(async (q: any) => (q?.where?.expoPushToken ? natives : emailable)),
+    update: jest.fn(),
+  };
   const email = { sendDeliveryNewOrderEmail: jest.fn().mockResolvedValue(undefined) };
   const config = {
     get: (k: string) =>
@@ -35,7 +39,14 @@ function setup({ vapid = true, subs = [] as any[], emailable = [] as any[] } = {
 }
 
 describe('DeliveryAlertsService', () => {
-  beforeEach(() => jest.clearAllMocks());
+  const realFetch = global.fetch;
+  beforeEach(() => {
+    jest.clearAllMocks();
+    global.fetch = jest.fn() as any;
+  });
+  afterAll(() => {
+    global.fetch = realFetch;
+  });
 
   it('manda el push con barrio, ganancia y peso, sin la dirección', async () => {
     sendNotification.mockResolvedValue({});
@@ -71,7 +82,8 @@ describe('DeliveryAlertsService', () => {
     sendNotification.mockResolvedValue({});
     const { service, deliveryRepo } = setup({ subs: [sub('s1', 'con-push')], emailable: [] });
     await service.notifyNewOrder(['con-push', 'sin-push'], ALERT, NOW);
-    const where = (deliveryRepo.find.mock.calls[0] as any)[0].where;
+    const emailQuery = deliveryRepo.find.mock.calls.map((c: any) => c[0]).find((q: any) => !q.where.expoPushToken);
+    const where = emailQuery.where;
     expect(where.id.value).toEqual(['sin-push']);
     // Cooldown: solo los que no recibieron mail en los últimos 15 minutos.
     expect(JSON.stringify(where.lastOrderAlertEmailAt)).toContain('2026-11-29T14:45:00.000Z');
@@ -111,5 +123,51 @@ describe('DeliveryAlertsService', () => {
     }
     await service.subscribe('d1', { endpoint: 'https://fcm.googleapis.com/fcm/send/abc', keys: { p256dh: 'k', auth: 'a' } }, 'Chrome');
     expect(subscriptionRepo.save).toHaveBeenCalledWith(expect.objectContaining({ deliveryId: 'd1', userAgent: 'Chrome' }));
+  });
+
+  describe('app nativa (ADR-034)', () => {
+    const TOKEN = 'ExponentPushToken[abcdefghij1234567890]';
+
+    it('valida el formato del token y lo saca de otra cuenta del mismo celular', async () => {
+      const { service, deliveryRepo } = setup();
+      await expect(service.setNativeToken('d1', 'https://evil.com')).rejects.toBeInstanceOf(BadRequestException);
+      await service.setNativeToken('d1', TOKEN);
+      expect(deliveryRepo.update).toHaveBeenCalledWith({ expoPushToken: TOKEN }, { expoPushToken: null });
+      expect(deliveryRepo.update).toHaveBeenCalledWith('d1', { expoPushToken: TOKEN });
+    });
+
+    it('pedido nuevo: se manda por Expo Push y no hace falta mail', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ data: [{ status: 'ok' }] }) });
+      const { service, email } = setup({ natives: [{ id: 'd1', expoPushToken: TOKEN }], emailable: [{ id: 'd1', email: 'a@b.c', firstName: 'Ana' }] });
+      await service.notifyNewOrder(['d1'], ALERT, NOW);
+      const [url, init] = (global.fetch as jest.Mock).mock.calls[0];
+      expect(url).toBe('https://exp.host/--/api/v2/push/send');
+      expect(JSON.parse(init.body)[0]).toEqual(
+        expect.objectContaining({ to: TOKEN, title: 'Nuevo pedido en Almagro', channelId: 'orders', priority: 'high' }),
+      );
+      expect(email.sendDeliveryNewOrderEmail).not.toHaveBeenCalled();
+    });
+
+    it('si Expo dice que el celular ya no está registrado, borra el token y cae al mail', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: [{ status: 'error', details: { error: 'DeviceNotRegistered' } }] }),
+      });
+      const { service, deliveryRepo, email } = setup({
+        natives: [{ id: 'd1', expoPushToken: TOKEN }],
+        emailable: [{ id: 'd1', email: 'a@b.c', firstName: 'Ana' }],
+      });
+      await service.notifyNewOrder(['d1'], ALERT, NOW);
+      expect(deliveryRepo.update).toHaveBeenCalledWith('d1', { expoPushToken: null });
+      expect(email.sendDeliveryNewOrderEmail).toHaveBeenCalled();
+    });
+
+    it('oferta: llega por el canal de ofertas aunque no haya claves VAPID', async () => {
+      (global.fetch as jest.Mock).mockResolvedValue({ ok: true, json: async () => ({ data: [{ status: 'ok' }] }) });
+      const { service } = setup({ vapid: false, natives: [{ id: 'd1', expoPushToken: TOKEN }] });
+      await service.notifyOffer('d1', { ...ALERT, seconds: 60 });
+      const msg = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)[0];
+      expect(msg).toEqual(expect.objectContaining({ channelId: 'offers', title: 'Te ofrecemos un pedido en Almagro' }));
+    });
   });
 });

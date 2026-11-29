@@ -7,6 +7,7 @@
     "packages/backend",
     "packages/frontend",
     "packages/mobile",
+    "packages/delivery-app",
     "packages/shared"
   ],
   "scripts": {
@@ -17,7 +18,8 @@
     "build:frontend": "npm run build --workspace=packages/frontend",
     "typecheck:mobile": "npm run typecheck --workspace=packages/mobile",
     "lint": "npm run lint --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present"
+    "test": "npm run test --workspaces --if-present",
+    "typecheck:delivery-app": "npm run typecheck --workspace=packages/delivery-app"
   },
   "engines": {
     "node": ">=20.0.0"

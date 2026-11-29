@@ -1,4 +1,4 @@
-import { IsBoolean, IsString, MaxLength, ValidateNested } from 'class-validator';
+import { IsBoolean, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
 
@@ -39,4 +39,13 @@ export class UpdateAvailabilityDto {
   @ApiProperty({ description: 'true = conectado (recibe avisos de pedidos)' })
   @IsBoolean()
   available: boolean;
+}
+
+// ADR-034: ExponentPushToken[...] de la app nativa.
+export class NativePushTokenDto {
+  @ApiProperty({ nullable: true })
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  token?: string | null;
 }

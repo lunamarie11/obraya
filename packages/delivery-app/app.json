@@ -1,0 +1,71 @@
+{
+  "expo": {
+    "name": "ObraYa Delivery",
+    "slug": "obraya-delivery",
+    "scheme": "obraya-delivery",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.obraya.delivery",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "ObraYa Delivery usa tu ubicación para ofrecerte los pedidos más cercanos y para que el comprador siga su entrega.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Mientras estás conectado, ObraYa Delivery usa tu ubicación aunque la app esté cerrada, para ofrecerte pedidos cercanos y mostrarle al comprador dónde viene su entrega. Al desconectarte deja de usarla.",
+        "NSCameraUsageDescription": "ObraYa Delivery usa la cámara para la foto de la entrega cuando el comprador no tiene el código.",
+        "UIBackgroundModes": ["location", "remote-notification"]
+      }
+    },
+    "android": {
+      "package": "com.obraya.delivery",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#f97316"
+      },
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "CAMERA",
+        "POST_NOTIFICATIONS"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-location",
+        {
+          "locationAlwaysAndWhenInUsePermission": "Mientras estás conectado, ObraYa Delivery usa tu ubicación aunque la app esté cerrada, para ofrecerte pedidos cercanos. Al desconectarte deja de usarla.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#f97316"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "ObraYa Delivery usa la cámara para la foto de la entrega cuando el comprador no tiene el código."
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "COMPLETAR_CON_EL_ID_DEL_PROYECTO_EN_EXPO"
+      }
+    }
+  }
+}

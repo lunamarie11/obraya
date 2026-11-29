@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, LessThan, Or, Repository } from 'typeorm';
+import { In, IsNull, LessThan, Not, Or, Repository } from 'typeorm';
 import * as webpush from 'web-push';
 import { Delivery } from './entities/delivery.entity';
 import { DeliveryPushSubscription } from './entities/delivery-push-subscription.entity';
@@ -20,6 +20,8 @@ export interface PushSubscriptionInput {
 }
 
 const EMAIL_COOLDOWN_MS = 15 * 60 * 1000;
+const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
+const EXPO_TOKEN_RE = /^(ExponentPushToken|ExpoPushToken)\[[A-Za-z0-9_-]{10,100}\]$/;
 
 // Ver ADR-031: avisos de pedidos nuevos a repartidores independientes.
 // Web Push estándar (VAPID) y, si el repartidor no tiene ninguna suscripción,
@@ -88,6 +90,16 @@ export class DeliveryAlertsService implements OnModuleInit {
     );
   }
 
+  // ADR-034: token de la app nativa (Expo Push). null = la app se desconectó.
+  async setNativeToken(deliveryId: string, token: string | null): Promise<void> {
+    if (token !== null && !EXPO_TOKEN_RE.test(token)) throw new BadRequestException('Token de push inválido');
+    if (token) {
+      // Un mismo celular puede pasar de una cuenta a otra: el token es de una sola.
+      await this.deliveryRepo.update({ expoPushToken: token }, { expoPushToken: null });
+    }
+    await this.deliveryRepo.update(deliveryId, { expoPushToken: token });
+  }
+
   async unsubscribe(deliveryId: string, endpoint: string): Promise<void> {
     await this.subscriptionRepo.delete({ deliveryId, endpoint });
   }
@@ -100,16 +112,18 @@ export class DeliveryAlertsService implements OnModuleInit {
   // ofertas a quien seguro se entera).
   async subscribedDeliveryIds(deliveryIds: string[]): Promise<Set<string>> {
     if (!deliveryIds.length) return new Set();
-    const rows = await this.subscriptionRepo.find({ where: { deliveryId: In(deliveryIds) }, select: ['deliveryId'] });
-    return new Set(rows.map((r) => r.deliveryId));
+    const [rows, natives] = await Promise.all([
+      this.subscriptionRepo.find({ where: { deliveryId: In(deliveryIds) }, select: ['deliveryId'] }),
+      this.deliveryRepo.find({ where: { id: In(deliveryIds), expoPushToken: Not(IsNull()) }, select: ['id'] }),
+    ]);
+    return new Set([...rows.map((r) => r.deliveryId), ...natives.map((d) => d.id)]);
   }
 
   // ADR-033: oferta exclusiva con tiempo para aceptar. Solo push (un mail
   // llegaría tarde); la app abierta la ve por su cuenta.
   async notifyOffer(deliveryId: string, alert: NewOrderAlert & { seconds: number }): Promise<void> {
-    if (!this.pushEnabled) return;
     try {
-      const subscriptions = await this.subscriptionRepo.find({ where: { deliveryId } });
+      const subscriptions = this.pushEnabled ? await this.subscriptionRepo.find({ where: { deliveryId } }) : [];
       const payload = JSON.stringify({
         title: `Te ofrecemos un pedido en ${alert.area}`,
         body: `Ganás ${formatArs(alert.earning)} · ${alert.weightLabel}. Tenés ${alert.seconds} s para aceptarlo.`,
@@ -117,6 +131,7 @@ export class DeliveryAlertsService implements OnModuleInit {
         tag: `offer-${alert.orderId}`,
       });
       await Promise.all(subscriptions.map((sub) => this.sendPush(sub, payload)));
+      await this.sendNative([deliveryId], JSON.parse(payload), 'offer');
     } catch (err) {
       this.logger.warn(`No se pudo avisar la oferta del pedido ${alert.orderId}: ${(err as Error).message}`);
     }
@@ -144,6 +159,19 @@ export class DeliveryAlertsService implements OnModuleInit {
         );
       }
 
+      // ADR-034: app nativa (Expo Push).
+      const nativeOk = await this.sendNative(
+        deliveryIds,
+        {
+          title: `Nuevo pedido en ${alert.area}`,
+          body: `Ganás ${formatArs(alert.earning)} · ${alert.weightLabel}. Tocá para verlo.`,
+          url: '/delivery/orders',
+          tag: `order-${alert.orderId}`,
+        },
+        'new_order',
+      );
+      nativeOk.forEach((id) => withPush.add(id));
+
       // Mail de respaldo para quien no recibió ningún push, con cooldown.
       const needEmail = deliveryIds.filter((id) => !withPush.has(id));
       if (!needEmail.length) return;
@@ -165,6 +193,55 @@ export class DeliveryAlertsService implements OnModuleInit {
     } catch (err) {
       this.logger.warn(`No se pudo avisar el pedido ${alert.orderId}: ${(err as Error).message}`);
     }
+  }
+
+  // ADR-034: push a la app nativa por el servicio de Expo (FCM/APNs). Devuelve
+  // a quiénes se les entregó al servicio. Tokens dados de baja se borran.
+  private async sendNative(
+    deliveryIds: string[],
+    msg: { title: string; body: string; url: string; tag: string },
+    kind: 'offer' | 'new_order',
+  ): Promise<Set<string>> {
+    const ok = new Set<string>();
+    if (!deliveryIds.length) return ok;
+    const rows = await this.deliveryRepo.find({
+      where: { id: In(deliveryIds), expoPushToken: Not(IsNull()) },
+      select: ['id', 'expoPushToken'],
+    });
+    if (!rows.length) return ok;
+    const messages = rows.map((d) => ({
+      to: d.expoPushToken,
+      title: msg.title,
+      body: msg.body,
+      sound: 'default',
+      priority: 'high',
+      channelId: kind === 'offer' ? 'offers' : 'orders',
+      ttl: kind === 'offer' ? 120 : 900,
+      data: { url: msg.url, tag: msg.tag, kind },
+    }));
+    try {
+      const res = await fetch(EXPO_PUSH_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(messages),
+      });
+      if (!res.ok) {
+        this.logger.warn(`Expo Push respondió ${res.status}`);
+        return ok;
+      }
+      const body = (await res.json()) as { data?: Array<{ status: string; details?: { error?: string } }> };
+      (body.data ?? []).forEach((ticket, i) => {
+        const d = rows[i];
+        if (!d) return;
+        if (ticket.status === 'ok') ok.add(d.id);
+        else if (ticket.details?.error === 'DeviceNotRegistered') {
+          this.deliveryRepo.update(d.id, { expoPushToken: null }).catch(() => undefined);
+        }
+      });
+    } catch (err) {
+      this.logger.warn(`Expo Push no respondió: ${(err as Error).message}`);
+    }
+    return ok;
   }
 
   private async sendPush(sub: DeliveryPushSubscription, payload: string): Promise<boolean> {

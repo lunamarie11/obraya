@@ -26,7 +26,7 @@ import { UpdatePayoutInfoDto } from './dto/update-payout-info.dto';
 import { DeliveryEarningsService } from './delivery-earnings.service';
 import { DeliveryVerificationService } from './delivery-verification.service';
 import { DeliveryAlertsService } from './delivery-alerts.service';
-import { PushSubscriptionDto, RemovePushSubscriptionDto, UpdateAvailabilityDto } from './dto/push.dto';
+import { NativePushTokenDto, PushSubscriptionDto, RemovePushSubscriptionDto, UpdateAvailabilityDto } from './dto/push.dto';
 import { UpdateVerificationDetailsDto } from './dto/verification.dto';
 import { DeliveryDocumentType, MAX_DOCUMENT_BYTES } from './verification-rules';
 
@@ -155,5 +155,12 @@ export class DeliveryProfileController {
   async unsubscribe(@CurrentUser() user: any, @Body() dto: RemovePushSubscriptionDto) {
     await this.alerts.unsubscribe(user.id, dto.endpoint);
     return { subscribed: await this.alerts.hasSubscription(user.id) };
+  }
+
+  @Put('push/native')
+  @ApiOperation({ summary: 'Token de push de la app nativa (Expo). null = dejar de recibir' })
+  async nativePush(@CurrentUser() user: any, @Body() dto: NativePushTokenDto) {
+    await this.alerts.setNativeToken(user.id, dto.token ?? null);
+    return { ok: true };
   }
 }
