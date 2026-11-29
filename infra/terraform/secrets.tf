@@ -126,3 +126,20 @@ resource "aws_secretsmanager_secret_version" "google_maps_server_key" {
     ignore_changes = [secret_string]
   }
 }
+
+# ADR-031: claves VAPID de Web Push para avisar pedidos a repartidores.
+# Formato: lineas "VAPID_PUBLIC_KEY=..." y "VAPID_PRIVATE_KEY=..." que el
+# deploy copia tal cual a .env.backend. Se cargan a mano (no en Terraform)
+# para que la clave privada no quede en el state.
+resource "aws_secretsmanager_secret" "web_push_vapid" {
+  name = "obraya/${var.environment}/web-push-vapid"
+}
+
+resource "aws_secretsmanager_secret_version" "web_push_vapid" {
+  secret_id     = aws_secretsmanager_secret.web_push_vapid.id
+  secret_string = "CHANGEME"
+
+  lifecycle {
+    ignore_changes = [secret_string]
+  }
+}

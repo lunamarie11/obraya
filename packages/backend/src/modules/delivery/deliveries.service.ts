@@ -65,6 +65,12 @@ export class DeliveriesService {
     });
   }
 
+  // ADR-031: botón "Conectado". Solo se avisa a los conectados.
+  async setAvailability(deliveryId: string, available: boolean): Promise<{ isAvailable: boolean }> {
+    await this.deliveryRepo.update(deliveryId, { isAvailable: available });
+    return { isAvailable: available };
+  }
+
   // ADR-028 (rev. 19/11): los barrios se resuelven con Google en el servidor.
   async updateAreas(deliveryId: string, placeIds: string[]): Promise<GeoArea[]> {
     const current = await this.deliveryRepo.findOne({ where: { id: deliveryId }, select: ['id', 'areas'] });

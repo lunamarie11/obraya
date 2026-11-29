@@ -123,6 +123,18 @@ jobs:
               echo 'clave de Google sincronizada'; \
             else echo 'clave de Google sin cargar en Secrets Manager, se omite'; fi"
 
+          # ADR-031: claves VAPID (Web Push a repartidores). El secreto ya tiene
+          # el formato de .env; nunca se imprime.
+          run_remote "cd /opt/obraya && \
+            VAPID=\$(aws secretsmanager get-secret-value --secret-id obraya/production/web-push-vapid --query SecretString --output text --region ${AWS_REGION} 2>/dev/null || true) && \
+            if echo \"\$VAPID\" | grep -q '^VAPID_PUBLIC_KEY='; then \
+              touch .env.backend && \
+              grep -v '^VAPID_P' .env.backend > .env.backend.tmp || true; \
+              echo \"\$VAPID\" >> .env.backend.tmp && \
+              chmod 600 .env.backend.tmp && mv .env.backend.tmp .env.backend && \
+              echo 'claves VAPID sincronizadas'; \
+            else echo 'claves VAPID sin cargar en Secrets Manager, se omite'; fi"
+
           # ADR-030: bucket privado de documentos de repartidores (nombre fijo,
           # ver infra/terraform/private_docs.tf). Idempotente.
           run_remote "cd /opt/obraya && touch .env.backend && \

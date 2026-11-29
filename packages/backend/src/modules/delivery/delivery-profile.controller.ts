@@ -2,7 +2,9 @@ import {
   Body,
   Controller,
   DefaultValuePipe,
+  Delete,
   Get,
+  Headers,
   NotFoundException,
   Param,
   ParseIntPipe,
@@ -23,6 +25,8 @@ import { UpdateDeliveryAreasDto } from './dto/update-delivery-zones.dto';
 import { UpdatePayoutInfoDto } from './dto/update-payout-info.dto';
 import { DeliveryEarningsService } from './delivery-earnings.service';
 import { DeliveryVerificationService } from './delivery-verification.service';
+import { DeliveryAlertsService } from './delivery-alerts.service';
+import { PushSubscriptionDto, RemovePushSubscriptionDto, UpdateAvailabilityDto } from './dto/push.dto';
 import { UpdateVerificationDetailsDto } from './dto/verification.dto';
 import { DeliveryDocumentType, MAX_DOCUMENT_BYTES } from './verification-rules';
 
@@ -36,6 +40,7 @@ export class DeliveryProfileController {
     private readonly deliveriesService: DeliveriesService,
     private readonly earnings: DeliveryEarningsService,
     private readonly verification: DeliveryVerificationService,
+    private readonly alerts: DeliveryAlertsService,
   ) {}
 
   @Get()
@@ -115,5 +120,40 @@ export class DeliveryProfileController {
   @ApiOperation({ summary: 'Mandar la documentación a revisión' })
   async submitVerification(@CurrentUser() user: any) {
     return this.verification.submit(user.id);
+  }
+
+  // ── Avisos de pedidos (ADR-031) ─────────────────────────────────────────
+
+  @Put('availability')
+  @ApiOperation({ summary: 'Conectado / desconectado (solo se avisa a los conectados)' })
+  async availability(@CurrentUser() user: any, @Body() dto: UpdateAvailabilityDto) {
+    return this.deliveriesService.setAvailability(user.id, dto.available);
+  }
+
+  @Get('push')
+  @ApiOperation({ summary: 'Clave pública VAPID y si este repartidor tiene avisos activos' })
+  async pushInfo(@CurrentUser() user: any) {
+    return {
+      publicKey: this.alerts.getPublicKey(),
+      subscribed: await this.alerts.hasSubscription(user.id),
+    };
+  }
+
+  @Post('push/subscriptions')
+  @ApiOperation({ summary: 'Registrar este navegador para recibir avisos' })
+  async subscribe(
+    @CurrentUser() user: any,
+    @Body() dto: PushSubscriptionDto,
+    @Headers('user-agent') userAgent?: string,
+  ) {
+    await this.alerts.subscribe(user.id, dto, userAgent);
+    return { subscribed: true };
+  }
+
+  @Delete('push/subscriptions')
+  @ApiOperation({ summary: 'Dejar de recibir avisos en este navegador' })
+  async unsubscribe(@CurrentUser() user: any, @Body() dto: RemovePushSubscriptionDto) {
+    await this.alerts.unsubscribe(user.id, dto.endpoint);
+    return { subscribed: await this.alerts.hasSubscription(user.id) };
   }
 }

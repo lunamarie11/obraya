@@ -4,6 +4,31 @@ Cada cambio importante del proyecto se documenta aqui. Las decisiones arquitecto
 
 ---
 
+## [0.42.0] - 2026-11-29
+
+### Feature: avisos de pedidos nuevos a repartidores (ver ADR-031)
+
+- **Conectado / desconectado:** el repartidor elige si quiere recibir avisos
+  (`PUT /delivery-profile/availability`). Ver y tomar pedidos no depende de eso.
+- **Aviso cuando un pedido queda disponible** (pasa a Despachado con envío
+  tercerizado, o un repartidor lo libera) a cada repartidor conectado,
+  verificado, de esa zona y con vehículo que lo puede llevar: el mismo
+  filtro que la lista de disponibles. "Nuevo pedido en Almagro · Ganás $800 ·
+  100 kg", sin la dirección exacta.
+- **Web Push estándar (VAPID)** con `web-push@3.6.7` (dependencia nueva):
+  service worker `/delivery-sw.js`, suscripciones por navegador
+  (`delivery_push_subscriptions`), bajas automáticas cuando el navegador las
+  invalida. Solo se aceptan servicios de push reales (Google, Mozilla,
+  Apple, Microsoft). Claves en Secrets Manager
+  (`obraya/production/web-push-vapid`), sincronizadas por el deploy.
+- **ObraYa Delivery instalable** (manifiesto + íconos): en iPhone hace falta
+  agregarla a la pantalla de inicio para recibir avisos.
+- **Mail de respaldo** si no tiene push activo, como máximo uno cada 15
+  minutos.
+- **Con la pantalla abierta:** la lista se actualiza sola cada 20 segundos,
+  suena un aviso y el pedido nuevo aparece resaltado.
+- Migración `1790850000000-DeliveryPushAlerts`.
+
 ## [0.41.0] - 2026-11-29
 
 ### Feature: verificación de repartidores independientes (ver ADR-030)

@@ -1,13 +1,14 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, X, Wallet, Banknote, ShieldCheck } from 'lucide-react';
+import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, X, Wallet, Banknote, ShieldCheck, Bell, BellOff, Loader2 } from 'lucide-react';
 import { PlaceSearch } from '@/components/geo/PlaceSearch';
 import { api, formatARS } from '@/lib/api';
 import { useStoredDelivery, deliveryLogout, VehicleType, VEHICLE_LABELS, capacityLabel } from '@/lib/delivery-auth';
 import type { DeliveryVerificationStatus, GeoArea, Order } from '@obraya/shared';
+import { PushState, disablePush, enablePush, getPushState, playNewOrderSound, refreshPushSubscription } from '@/lib/delivery-push';
 
 async function fetchAvailable(): Promise<Order[]> {
   return api.get('/delivery-orders/available').then((r) => r.data);
@@ -22,11 +23,31 @@ export default function DeliveryOrdersPage() {
   const [tab, setTab] = useState<'available' | 'mine'>('available');
   const queryClient = useQueryClient();
 
+  // ADR-031: con la página abierta la lista se actualiza sola.
   const availableQuery = useQuery({
     queryKey: ['delivery-orders-available'],
     queryFn: fetchAvailable,
     enabled: !!delivery && tab === 'available',
+    refetchInterval: 20_000,
+    refetchIntervalInBackground: true,
   });
+
+  // Suena cuando aparece un pedido que no estaba en la última consulta.
+  const seenIds = useRef<Set<string> | null>(null);
+  const [freshIds, setFreshIds] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    const data = availableQuery.data;
+    if (!data) return;
+    const ids = new Set(data.map((o) => o.id));
+    if (seenIds.current) {
+      const fresh = data.map((o) => o.id).filter((id) => !seenIds.current!.has(id));
+      if (fresh.length) {
+        playNewOrderSound();
+        setFreshIds(new Set(fresh));
+      }
+    }
+    seenIds.current = ids;
+  }, [availableQuery.data]);
 
   const mineQuery = useQuery({
     queryKey: ['delivery-orders-mine'],
@@ -81,6 +102,13 @@ export default function DeliveryOrdersPage() {
         )}
 
         {profileQuery.data && (
+          <AlertsPanel
+            available={profileQuery.data.isAvailable}
+            onChanged={() => queryClient.invalidateQueries({ queryKey: ['delivery-profile'] })}
+          />
+        )}
+
+        {profileQuery.data && (
           <ZonesPanel
             profile={profileQuery.data}
             onSaved={() => {
@@ -119,6 +147,7 @@ export default function DeliveryOrdersPage() {
               <OrderRow
                 key={order.id}
                 order={order}
+                fresh={tab === 'available' && freshIds.has(order.id)}
                 tab={tab}
                 onClaim={() => claimMutation.mutate(order.id)}
                 onDelivered={() => deliveredMutation.mutate(order.id)}
@@ -177,6 +206,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
 
 function OrderRow({
   order,
+  fresh,
   tab,
   onClaim,
   onDelivered,
@@ -184,6 +214,7 @@ function OrderRow({
   delivering,
 }: {
   order: Order;
+  fresh?: boolean;
   tab: 'available' | 'mine';
   onClaim: () => void;
   onDelivered: () => void;
@@ -194,9 +225,10 @@ function OrderRow({
   const address = order.deliveryAddress;
 
   return (
-    <div className="bg-white rounded-2xl p-4 shadow-sm">
+    <div className={`bg-white rounded-2xl p-4 shadow-sm ${fresh ? 'ring-2 ring-orange-400' : ''}`}>
       <div className="flex items-center gap-2 mb-2">
         <p className="font-bold text-slate-900 text-sm">Pedido #{order.orderNumber}</p>
+        {fresh && <span className="text-[11px] font-bold text-white bg-orange-500 px-2 py-0.5 rounded-full">Nuevo</span>}
         <span className="text-xs font-semibold text-orange-600 bg-orange-50 px-2 py-0.5 rounded-full">
           {order.status}
         </span>
@@ -276,6 +308,102 @@ function LoginPrompt() {
   );
 }
 
+// ADR-031: conectado / desconectado y avisos push en este navegador.
+function AlertsPanel({ available, onChanged }: { available: boolean; onChanged: () => void }) {
+  const [push, setPush] = useState<PushState | null>(null);
+  const [pushError, setPushError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    getPushState().then(setPush).catch(() => setPush('unsupported'));
+    refreshPushSubscription();
+  }, []);
+
+  const toggle = useMutation({
+    mutationFn: (next: boolean) => api.put('/delivery-profile/availability', { available: next }),
+    onSuccess: onChanged,
+  });
+
+  const changePush = async (on: boolean) => {
+    setBusy(true);
+    setPushError(null);
+    try {
+      setPush(on ? await enablePush() : await disablePush());
+    } catch (err: any) {
+      setPushError(err?.response?.data?.message ?? err?.message ?? 'No se pudieron activar los avisos.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-2xl p-4 shadow-sm mb-5 space-y-3">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <p className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <span className={`w-2.5 h-2.5 rounded-full ${available ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+            {available ? 'Conectado' : 'Desconectado'}
+          </p>
+          <p className="text-xs text-slate-500 mt-0.5">
+            {available ? 'Te avisamos cuando haya pedidos en tus barrios.' : 'No te llegan avisos de pedidos nuevos.'}
+          </p>
+        </div>
+        <button
+          role="switch"
+          aria-checked={available}
+          aria-label={available ? 'Desconectarme' : 'Conectarme'}
+          onClick={() => toggle.mutate(!available)}
+          disabled={toggle.isPending}
+          className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${available ? 'bg-emerald-500' : 'bg-slate-300'} disabled:opacity-60`}
+        >
+          <span className={`absolute top-1 w-5 h-5 rounded-full bg-white shadow transition-all ${available ? 'left-6' : 'left-1'}`} />
+        </button>
+      </div>
+
+      {push && push !== 'on' && (
+        <div className="border-t border-slate-100 pt-3">
+          {push === 'off' && (
+            <button
+              onClick={() => changePush(true)}
+              disabled={busy}
+              className="w-full py-2.5 rounded-xl text-sm font-bold bg-orange-500 text-white disabled:opacity-60 flex items-center justify-center gap-2"
+            >
+              {busy ? <Loader2 size={15} className="animate-spin" /> : <Bell size={15} />}
+              Activar avisos en este celular
+            </button>
+          )}
+          {push === 'ios-needs-install' && (
+            <p className="text-xs text-slate-600">
+              <strong>En iPhone:</strong> tocá Compartir y después &quot;Agregar a inicio&quot;. Abrí ObraYa Delivery desde ese ícono
+              para activar los avisos. Mientras tanto te avisamos por mail.
+            </p>
+          )}
+          {push === 'denied' && (
+            <p className="text-xs text-slate-600">
+              Bloqueaste las notificaciones. Habilitalas para este sitio en la configuración del navegador. Mientras tanto te
+              avisamos por mail.
+            </p>
+          )}
+          {push === 'unsupported' && (
+            <p className="text-xs text-slate-600">Este navegador no admite avisos. Te avisamos por mail.</p>
+          )}
+          {pushError && <p className="text-xs text-red-600 mt-2">{pushError}</p>}
+        </div>
+      )}
+      {push === 'on' && (
+        <div className="border-t border-slate-100 pt-3 flex items-center justify-between text-xs">
+          <span className="text-emerald-700 font-semibold flex items-center gap-1.5">
+            <Bell size={13} /> Avisos activados en este celular
+          </span>
+          <button onClick={() => changePush(false)} disabled={busy} className="text-slate-400 hover:text-slate-600 flex items-center gap-1">
+            <BellOff size={12} /> Desactivar
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ADR-030: sin verificación aprobada no ve ni toma pedidos.
 function VerificationBanner({ status, reason }: { status: DeliveryVerificationStatus; reason: string }) {
   const text = {
@@ -331,6 +459,7 @@ function EmptyState({ tab, noZones }: { tab: 'available' | 'mine'; noZones?: boo
 
 interface DeliveryProfile {
   vehicleType: VehicleType;
+  isAvailable: boolean;
   verificationStatus: DeliveryVerificationStatus;
   orderBlockReason: string | null;
   zipCodes: string[];

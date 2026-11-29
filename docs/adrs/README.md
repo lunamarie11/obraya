@@ -30,6 +30,7 @@ Registro de decisiones arquitectonicas del proyecto ObraYa.
 | 028 | Opciones de envío por zona, asignación por zona y por peso/vehículo | Aceptado | 2026-11-19 |
 | 029 | Ganancias y liquidación de repartidores independientes | Aceptado | 2026-11-29 |
 | 030 | Verificación de repartidores independientes | Aceptado | 2026-11-29 |
+| 031 | Avisos de pedidos nuevos a repartidores (Web Push + mail) | Aceptado | 2026-11-29 |
 
 ## Como agregar un ADR
 

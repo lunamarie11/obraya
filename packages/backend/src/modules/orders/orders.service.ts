@@ -38,6 +38,7 @@ import { VehicleType } from '../logistics/entities/driver.entity';
 import { DeliveriesService } from '../delivery/deliveries.service';
 import { DeliveryEarningsService, DeliveryPayQuote } from '../delivery/delivery-earnings.service';
 import { DeliveryVerificationService } from '../delivery/delivery-verification.service';
+import { DeliveryAlertsService } from '../delivery/delivery-alerts.service';
 import { UserRole } from '../users/entities/company-user.entity';
 
 @Injectable()
@@ -59,6 +60,7 @@ export class OrdersService {
     private readonly deliveriesService: DeliveriesService,
     private readonly deliveryEarnings: DeliveryEarningsService,
     private readonly deliveryVerification: DeliveryVerificationService,
+    private readonly deliveryAlerts: DeliveryAlertsService,
     private readonly places: GooglePlacesService,
     private readonly dataSource: DataSource,
     private readonly stockService: StockService,
@@ -637,7 +639,37 @@ export class OrdersService {
     order.assignedDeliveryId = null;
     order.assignedDeliveryAt = null;
     const saved = await this.orderRepo.save(order);
+    // ADR-031: vuelve a estar disponible, se avisa a los demás (no al que lo soltó).
+    this.notifyDeliveriesAboutOrder(saved, deliveryId);
     return this.hideFinancials(saved);
+  }
+
+  // ADR-031: avisa a los repartidores independientes que pueden tomar este
+  // pedido -- mismo filtro que findAvailableForDelivery (zona, vehículo,
+  // verificación) más estar conectados. En segundo plano: nunca bloquea ni
+  // hace fallar el cambio de estado.
+  notifyDeliveriesAboutOrder(order: Order, exceptDeliveryId?: string): void {
+    if (order.status !== OrderStatus.DESPACHADO) return;
+    if (order.assignedDriverId || order.assignedDeliveryId) return;
+    if (order.fleetType && order.fleetType !== FleetType.TERCERIZADA) return;
+
+    (async () => {
+      const candidates = await this.deliveriesService.findActiveAvailable();
+      const eligible: string[] = [];
+      for (const d of candidates) {
+        if (d.id === exceptDeliveryId) continue;
+        if (this.deliveryIneligibilityReason(order, d) !== null) continue;
+        if (await this.deliveryVerification.orderBlockReason(d.id)) continue;
+        eligible.push(d.id);
+      }
+      if (!eligible.length) return;
+      await this.deliveryAlerts.notifyNewOrder(eligible, {
+        orderId: order.id,
+        area: order.deliveryGeo?.areaNames?.[0] || order.shippingZoneName || 'tu zona',
+        earning: this.deliveryEarnings.quote(order).earning,
+        weightLabel: order.weightIncomplete ? 'pedido grande' : `${Number(order.totalWeightKg ?? 0)} kg`,
+      });
+    })().catch((err) => this.logger.warn(`No se pudo avisar a repartidores del pedido ${order.id}: ${(err as Error).message}`));
   }
 
   // Marca Entregado un pedido reclamado por un delivery independiente.
@@ -795,7 +827,7 @@ export class OrdersService {
     userName: string,
     userRole?: UserRole,
   ): Promise<Order> {
-    return this.dataSource.transaction(async (manager) => {
+    const result = await this.dataSource.transaction(async (manager) => {
       const orderRepo = manager.getRepository(Order);
       const messageRepo = manager.getRepository(OrderMessage);
 
@@ -939,6 +971,11 @@ export class OrdersService {
 
       return updated;
     });
+
+    // ADR-031: después del commit, para que el pedido ya figure disponible
+    // cuando el repartidor abre el aviso.
+    if (dto.status === OrderStatus.DESPACHADO) this.notifyDeliveriesAboutOrder(result);
+    return result;
   }
 
   async sendMessage(

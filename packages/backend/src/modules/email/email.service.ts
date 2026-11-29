@@ -122,6 +122,22 @@ export class EmailService implements OnModuleInit {
     await this.sendEmail(to, 'Revisá tu documentación de repartidor', html);
   }
 
+  // ADR-031: aviso de pedido nuevo (respaldo cuando no tiene push activo).
+  async sendDeliveryNewOrderEmail(
+    to: string,
+    firstName: string,
+    data: { area: string; earning: string; weightLabel: string },
+  ): Promise<void> {
+    const url = `${this.config.get<string>('FRONTEND_URL') ?? 'http://localhost:3002'}/delivery/orders`;
+    const html = `
+      <p>Hola ${escapeHtml(firstName)}, hay un pedido nuevo para repartir en <strong>${escapeHtml(data.area)}</strong>.</p>
+      <p>Ganás <strong>${escapeHtml(data.earning)}</strong> · ${escapeHtml(data.weightLabel)}.</p>
+      <p><a href="${escapeHtml(url)}">Tomalo antes que otro repartidor</a>.</p>
+      <p style="color:#64748b;font-size:12px;">Activá los avisos en ObraYa Delivery para enterarte al instante. Si no querés recibir pedidos, ponete como desconectado.</p>
+    `;
+    await this.sendEmail(to, `Pedido nuevo en ${data.area}`, html);
+  }
+
   async sendInviteEmail(to: string, companyName: string, inviteLink: string): Promise<void> {
     const html = `
       <p>Te invitaron a sumarte al equipo de <strong>${companyName}</strong> en ObraYa.</p>

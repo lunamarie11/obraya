@@ -7,6 +7,8 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Delivery } from './entities/delivery.entity';
 import { DeliveryLedgerEntry } from './entities/delivery-ledger-entry.entity';
 import { DeliveryDocument } from './entities/delivery-document.entity';
+import { DeliveryPushSubscription } from './entities/delivery-push-subscription.entity';
+import { DeliveryAlertsService } from './delivery-alerts.service';
 import { DeliveryVerificationService } from './delivery-verification.service';
 import { DeliveryVerificationAdminController } from './delivery-verification-admin.controller';
 import { PrivateStorageService } from './private-storage.service';
@@ -21,7 +23,7 @@ import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Delivery, DeliveryLedgerEntry, DeliveryDocument]),
+    TypeOrmModule.forFeature([Delivery, DeliveryLedgerEntry, DeliveryDocument, DeliveryPushSubscription]),
     GeoModule,
     EmailModule,
     PassportModule.register({ defaultStrategy: 'jwt-delivery' }),
@@ -47,7 +49,14 @@ import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
     DeliveryEarningsService,
     DeliveryVerificationService,
     PrivateStorageService,
+    DeliveryAlertsService,
   ],
-  exports: [DeliveriesService, DeliveryAuthService, DeliveryEarningsService, DeliveryVerificationService],
+  exports: [
+    DeliveriesService,
+    DeliveryAuthService,
+    DeliveryEarningsService,
+    DeliveryVerificationService,
+    DeliveryAlertsService,
+  ],
 })
 export class DeliveryModule {}
