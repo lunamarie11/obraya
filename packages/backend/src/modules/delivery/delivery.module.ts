@@ -57,6 +57,7 @@ import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
     DeliveryEarningsService,
     DeliveryVerificationService,
     DeliveryAlertsService,
+    PrivateStorageService,
   ],
 })
 export class DeliveryModule {}

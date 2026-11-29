@@ -23,6 +23,8 @@ import { DeliveriesService } from '../../delivery/deliveries.service';
 import { DeliveryEarningsService } from '../../delivery/delivery-earnings.service';
 import { DeliveryVerificationService } from '../../delivery/delivery-verification.service';
 import { DeliveryAlertsService } from '../../delivery/delivery-alerts.service';
+import { PrivateStorageService } from '../../delivery/private-storage.service';
+import { DeliveryFailureReason, DeliveryStage } from '../entities/order.entity';
 import { PaymentMethod } from '../entities/order.entity';
 import { VehicleType } from '../../logistics/entities/driver.entity';
 import { UserRole } from '../../users/entities/company-user.entity';
@@ -44,6 +46,7 @@ function makeOrder(overrides: Partial<Order> = {}): Order {
 
 const mockOrderRepo = {
   findOne: jest.fn(),
+  increment: jest.fn(), // ADR-032: intentos del código
   find: jest.fn(),
   createQueryBuilder: jest.fn().mockReturnThis(),
   getManyAndCount: jest.fn(),
@@ -76,6 +79,7 @@ const mockPaymentsService = {
 
 const mockNotificationsService = {
   notifyOrderStatus: jest.fn(),
+  sendToToken: jest.fn(),
 };
 
 const mockEmailService = {
@@ -156,6 +160,9 @@ const mockDeliveryVerification = { orderBlockReason: jest.fn().mockResolvedValue
 // ADR-031
 const mockDeliveryAlerts = { notifyNewOrder: jest.fn().mockResolvedValue(undefined) };
 
+// ADR-032
+const mockPrivateStorage = { put: jest.fn().mockResolvedValue(undefined), get: jest.fn(), delete: jest.fn() };
+
 // ADR-028 (rev. 19/11): Google deshabilitado por default; cada test lo habilita.
 const mockPlacesService = {
   isEnabled: jest.fn().mockReturnValue(false),
@@ -182,6 +189,7 @@ describe('OrdersService', () => {
         { provide: DeliveryEarningsService, useValue: deliveryEarnings },
         { provide: DeliveryVerificationService, useValue: mockDeliveryVerification },
         { provide: DeliveryAlertsService, useValue: mockDeliveryAlerts },
+        { provide: PrivateStorageService, useValue: mockPrivateStorage },
         { provide: DataSource, useValue: mockDataSource },
         { provide: StockService, useValue: mockStockService },
         { provide: PaymentsService, useValue: mockPaymentsService },
@@ -499,11 +507,11 @@ describe('OrdersService', () => {
 
     it('markDeliveredByDelivery ahora también avisa al comprador (antes no mandaba nada)', async () => {
       mockOrderRepo.findOne.mockResolvedValueOnce(
-        makeOrder({ status: OrderStatus.DESPACHADO, assignedDeliveryId: 'del-1' }),
+        makeOrder({ status: OrderStatus.DESPACHADO, assignedDeliveryId: 'del-1', deliveryStage: DeliveryStage.PICKED_UP, deliveryCode: '4821' }),
       );
       mockBuyersService.findById.mockResolvedValueOnce({ email: 'juan@test.com', firstName: 'Juan', fcmToken: 'tok' });
 
-      await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Repartidor');
+      await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Repartidor', { code: '4821' });
       await flush();
 
       expect(mockNotificationsService.notifyOrderStatus).toHaveBeenCalledWith('tok', 'OBY-TEST-001', OrderStatus.ENTREGADO, { pickup: false });
@@ -519,6 +527,8 @@ describe('OrdersService', () => {
           makeOrder({
             status: OrderStatus.DESPACHADO,
             assignedDeliveryId: 'del-1',
+            deliveryStage: DeliveryStage.ARRIVING,
+            deliveryCode: '4821',
             paymentMethod: PaymentMethod.EFECTIVO,
             totalAmount: 1880000,
             shippingCost: 80000,
@@ -528,7 +538,7 @@ describe('OrdersService', () => {
           }),
         );
 
-        const res: any = await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Repartidor');
+        const res: any = await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Repartidor', { code: '4821' });
 
         const saved = mockOrderRepo.save.mock.calls.at(-1)![0];
         expect(saved.deliveryEarningAmount).toBe(72000); // 80000 − 10%
@@ -551,12 +561,14 @@ describe('OrdersService', () => {
           makeOrder({
             status: OrderStatus.DESPACHADO,
             assignedDeliveryId: 'del-1',
+            deliveryStage: DeliveryStage.PICKED_UP,
+            deliveryCode: '4821',
             paymentMethod: PaymentMethod.MERCADO_PAGO,
             shippingCost: 50000,
             netAmountToCompany: null,
           }),
         );
-        const res: any = await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Repartidor');
+        const res: any = await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Repartidor', { code: '4821' });
         expect(mockOrderRepo.save.mock.calls.at(-1)![0].netAmountToCompany).toBeNull();
         expect(res.deliveryPay.cashToCollect).toBe(0);
       });
@@ -647,6 +659,162 @@ describe('OrdersService', () => {
       mockPricesService.resolve.mockResolvedValueOnce({ finalPrice: 5000, discountPercent: 0 });
       const order: any = await service.createForBuyer('buyer-1', { ...baseDto, items: [{ productId: 'prod-1', variantId: 'var-1', productName: 'x', quantity: 1, unitPrice: 1 }] });
       expect(order.items[0]).toEqual(expect.objectContaining({ productName: 'Cemento x 50 KG - Pallet', productSku: 'CEM50-P' }));
+    });
+  });
+
+  describe('ADR-032 — viaje, código de entrega y entrega fallida', () => {
+    const enViaje = (extra: any = {}) =>
+      makeOrder({
+        status: OrderStatus.DESPACHADO,
+        assignedDeliveryId: 'del-1',
+        deliveryStage: DeliveryStage.ASSIGNED,
+        deliveryCode: '4821',
+        deliveryCodeAttempts: 0,
+        shippingCost: 80000,
+        deliveryGeo: { lat: -34.6036, lng: -58.4208 } as any,
+        ...extra,
+      });
+    const JPG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(50)]);
+
+    it('todo pedido nuevo tiene un código de 4 dígitos', () => {
+      const o = makeOrder();
+      o.assignDeliveryCode();
+      expect(o.deliveryCode).toMatch(/^\d{4}$/);
+    });
+
+    it('el repartidor nunca recibe el código ni los intentos', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje());
+      const res: any = await service.markPickedUp('order-uuid-1', 'del-1', 'Ana');
+      expect(res.deliveryCode).toBeUndefined();
+      expect(res.deliveryCodeAttempts).toBeUndefined();
+      expect(res.deliveryCodeAttemptsLeft).toBe(5);
+    });
+
+    it('retiro → llegando, en orden, y al llegar le manda el código al comprador', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje());
+      await expect(service.markArriving('order-uuid-1', 'del-1', 'Ana')).rejects.toThrow('retiraste');
+
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje());
+      const picked: any = await service.markPickedUp('order-uuid-1', 'del-1', 'Ana');
+      expect(picked.deliveryStage).toBe(DeliveryStage.PICKED_UP);
+
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.PICKED_UP }));
+      mockBuyersService.findById.mockResolvedValueOnce({ fcmToken: 'tok-comprador' });
+      await service.markArriving('order-uuid-1', 'del-1', 'Ana');
+      await flush();
+      expect(mockNotificationsService.sendToToken).toHaveBeenCalledWith(
+        'tok-comprador',
+        'Tu pedido está llegando',
+        expect.stringContaining('4821'),
+        expect.anything(),
+      );
+    });
+
+    it('no se puede entregar sin haberlo retirado', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje());
+      await expect(service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Ana', { code: '4821' })).rejects.toThrow('retiraste');
+    });
+
+    it('código incorrecto: suma un intento y dice cuántos quedan', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.ARRIVING, deliveryCodeAttempts: 2 }));
+      await expect(service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Ana', { code: '1111' })).rejects.toThrow(
+        'Te quedan 2 intentos',
+      );
+      expect(mockOrderRepo.increment).toHaveBeenCalledWith({ id: 'order-uuid-1' }, 'deliveryCodeAttempts', 1);
+    });
+
+    it('con 5 intentos fallidos ni el código correcto sirve: solo foto', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.ARRIVING, deliveryCodeAttempts: 5 }));
+      await expect(service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Ana', { code: '4821' })).rejects.toThrow('foto');
+    });
+
+    it('código correcto: entrega con prueba y distancia a la dirección', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.ARRIVING }));
+      await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Ana', { code: '48-21', lat: -34.6036, lng: -58.4218 });
+      const saved = mockOrderRepo.save.mock.calls.at(-1)![0];
+      expect(saved.status).toBe(OrderStatus.ENTREGADO);
+      expect(saved.deliveryProof).toEqual(expect.objectContaining({ method: 'code', distanceMeters: expect.any(Number) }));
+      expect(saved.deliveryProof.distanceMeters).toBeGreaterThan(50);
+      expect(saved.deliveryProof.distanceMeters).toBeLessThan(150);
+      expect(recordDeliveredSpy).toHaveBeenCalled();
+    });
+
+    it('sin código: exige nota y foto real, y la guarda en el bucket privado', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.ARRIVING }));
+      await expect(
+        service.markDeliveredWithPhoto('order-uuid-1', 'del-1', 'Ana', { buffer: JPG, size: JPG.length }, { note: 'ok' }),
+      ).rejects.toThrow('quién recibió');
+
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.ARRIVING }));
+      const pdf = Buffer.from('%PDF-1.4');
+      await expect(
+        service.markDeliveredWithPhoto('order-uuid-1', 'del-1', 'Ana', { buffer: pdf, size: pdf.length }, { note: 'Lo recibió Juan en portería' }),
+      ).rejects.toThrow('foto');
+
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.ARRIVING }));
+      const res: any = await service.markDeliveredWithPhoto(
+        'order-uuid-1',
+        'del-1',
+        'Ana',
+        { buffer: JPG, size: JPG.length },
+        { note: 'Lo recibió Juan en portería' },
+      );
+      expect(mockPrivateStorage.put).toHaveBeenCalledWith(expect.stringMatching(/^orders\/order-uuid-1\/proof\/.+\.jpg$/), JPG, 'image/jpeg');
+      const saved = mockOrderRepo.save.mock.calls.at(-1)![0];
+      expect(saved.deliveryProof).toEqual(expect.objectContaining({ method: 'photo', note: 'Lo recibió Juan en portería' }));
+      expect(res.deliveryProof.photoKey).toBeUndefined();
+    });
+
+    it('entrega fallida: solo después de retirar, sin ganancia, y "otro" exige nota', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje());
+      await expect(
+        service.markDeliveryFailed('order-uuid-1', 'del-1', 'Ana', { reason: DeliveryFailureReason.BUYER_ABSENT }),
+      ).rejects.toThrow('soltalo');
+
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.ARRIVING }));
+      await expect(
+        service.markDeliveryFailed('order-uuid-1', 'del-1', 'Ana', { reason: DeliveryFailureReason.OTHER }),
+      ).rejects.toThrow('Contá qué pasó');
+
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.ARRIVING }));
+      await service.markDeliveryFailed('order-uuid-1', 'del-1', 'Ana', { reason: DeliveryFailureReason.BUYER_ABSENT, note: 'Toqué timbre 3 veces' });
+      const saved = mockOrderRepo.save.mock.calls.at(-1)![0];
+      expect(saved.status).toBe(OrderStatus.DESPACHADO);
+      expect(saved.deliveryStage).toBe(DeliveryStage.FAILED);
+      expect(saved.deliveryFailure).toEqual(expect.objectContaining({ reason: 'buyer_absent', note: 'Toqué timbre 3 veces', deliveryId: 'del-1' }));
+      expect(recordDeliveredSpy).not.toHaveBeenCalled();
+    });
+
+    it('devuelto al local y vuelto a despachar: queda libre para otro repartidor', async () => {
+      const failure = { reason: DeliveryFailureReason.BUYER_ABSENT, deliveryId: 'del-1', at: '2026-11-29T15:00:00Z' };
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.FAILED, deliveryFailure: failure }));
+      await service.markReturnedByDelivery('order-uuid-1', 'del-1', 'Ana');
+      expect(mockOrderRepo.save.mock.calls.at(-1)![0].deliveryStage).toBe(DeliveryStage.RETURNED);
+
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.ASSIGNED }));
+      await expect(service.redispatch('order-uuid-1', 'company-uuid-1', 'u1', 'Admin')).rejects.toThrow('devuelto');
+
+      mockOrderRepo.findOne.mockResolvedValueOnce(
+        enViaje({ deliveryStage: DeliveryStage.RETURNED, deliveryFailure: failure, deliveryCodeAttempts: 3, fleetType: FleetType.TERCERIZADA }),
+      );
+      await service.redispatch('order-uuid-1', 'company-uuid-1', 'u1', 'Admin');
+      const saved = mockOrderRepo.save.mock.calls.at(-1)![0];
+      expect(saved.assignedDeliveryId).toBeNull();
+      expect(saved.deliveryStage).toBeNull();
+      expect(saved.deliveryCodeAttempts).toBe(0);
+      expect(saved.deliveryCode).toBe('4821');
+    });
+
+    it('una vez retirado no se puede soltar', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje({ deliveryStage: DeliveryStage.PICKED_UP }));
+      await expect(service.unassignOrderForDelivery('order-uuid-1', 'del-1')).rejects.toThrow('no entregado');
+    });
+
+    it('el comercio no puede marcar Entregado un pedido de un repartidor independiente', async () => {
+      mockOrderRepo.findOne.mockResolvedValueOnce(enViaje());
+      await expect(
+        service.updateStatus('order-uuid-1', 'company-uuid-1', { status: OrderStatus.ENTREGADO }, 'u1', 'Admin'),
+      ).rejects.toThrow('repartidor de ObraYa');
     });
   });
 

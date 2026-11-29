@@ -23,6 +23,8 @@ export interface OrderEmailData {
   pickupInfo?: { address?: string | null; hours?: string | null } | null;
   paymentMethod?: string | null;
   invoice?: { type?: string | null; number?: string | null; cae?: string | null } | null;
+  // ADR-032: código que el comprador le dicta al repartidor al recibir.
+  deliveryCode?: string | null;
 }
 
 export interface OrderEmailContext {
@@ -166,7 +168,13 @@ function statusCopy(data: OrderEmailData): StatusCopy | null {
       return {
         subject: `Tu pedido de ${sellerPlain} está en camino`,
         title: '¡Tu pedido está en camino!',
-        intro: `Tu pedido ${num} salió el ${when}. Podés seguirlo desde la app.`,
+        intro: `Tu pedido ${num} salió el ${when}. Podés seguirlo desde la app.${
+          data.deliveryCode
+            ? ` <br/><br/>Tu <strong>código de entrega</strong> es <strong style="font-size:20px;letter-spacing:4px;">${escapeHtml(
+                data.deliveryCode,
+              )}</strong>. Dáselo al repartidor solo cuando tengas el pedido en tus manos.`
+            : ''
+        }`,
       };
     case OrderStatus.ENTREGADO:
       return {

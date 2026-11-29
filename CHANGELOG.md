@@ -4,6 +4,35 @@ Cada cambio importante del proyecto se documenta aqui. Las decisiones arquitecto
 
 ---
 
+## [0.43.0] - 2026-11-29
+
+### Feature: etapas del viaje, prueba de entrega y entrega fallida (ver ADR-032)
+
+- **Etapas del viaje** para pedidos con repartidor independiente
+  (`orders.delivery_stage`): lo tomó → retirado del local (en camino) →
+  llegando → entregado, o no entregado → devuelto al local. El comprador
+  recibe push al salir y al llegar; el comercio ve cada etapa con su hora.
+  Una vez retirado ya no se puede soltar.
+- **Código de entrega de 4 dígitos** por pedido: lo ven el comprador (en
+  "Mis pedidos" y en el mail de despacho) y el comercio, nunca el
+  repartidor. Para cerrar la entrega hay que ingresarlo; 5 intentos y
+  después solo con foto.
+- **Entrega sin código:** foto + quién lo recibió, en el bucket privado.
+  Se guarda la ubicación del repartidor y la distancia a la dirección.
+- **Entrega fallida** con motivo (ausente, dirección incorrecta, rechazo,
+  acceso inseguro, otro) y foto opcional; sin ganancia ni efectivo. El
+  repartidor o el comercio registran la devolución y el comercio puede
+  **volver a despachar** (otro repartidor, mismo código, se avisa a la zona).
+- **El comercio ya no puede marcar Entregado** un pedido de un repartidor
+  independiente (salteaba la prueba y el repartidor no cobraba), y no se
+  ofrece "Cancelar" en pedidos despachados (ya facturados).
+- Pantallas: acciones por etapa para el repartidor (llamar al comprador,
+  estoy llegando, entregar con código o foto, no pude entregarlo), código y
+  seguimiento para el comprador (se actualiza solo), y panel de entrega en
+  el detalle del pedido del comercio.
+- Migración `1790860000000-DeliveryStagesAndProof` (da código a los pedidos
+  abiertos).
+
 ## [0.42.0] - 2026-11-29
 
 ### Feature: avisos de pedidos nuevos a repartidores (ver ADR-031)

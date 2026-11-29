@@ -10,7 +10,15 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, Between, ILike, In } from 'typeorm';
-import { Order, OrderStatus, PaymentMethod, VALID_TRANSITIONS } from './entities/order.entity';
+import {
+  DeliveryFailureReason,
+  DeliveryProof,
+  DeliveryStage,
+  Order,
+  OrderStatus,
+  PaymentMethod,
+  VALID_TRANSITIONS,
+} from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
 import { OrderMessage, MessageSender } from './entities/order-message.entity';
 import { CreateOrderDto } from './dto/create-order.dto';
@@ -39,7 +47,21 @@ import { DeliveriesService } from '../delivery/deliveries.service';
 import { DeliveryEarningsService, DeliveryPayQuote } from '../delivery/delivery-earnings.service';
 import { DeliveryVerificationService } from '../delivery/delivery-verification.service';
 import { DeliveryAlertsService } from '../delivery/delivery-alerts.service';
+import { PrivateStorageService } from '../delivery/private-storage.service';
+import { MAX_DOCUMENT_BYTES, detectFileType } from '../delivery/verification-rules';
+import { distanceKm } from '../geo/geo.types';
+import { randomUUID } from 'crypto';
 import { UserRole } from '../users/entities/company-user.entity';
+
+// ADR-032
+const MAX_CODE_ATTEMPTS = 5;
+const FAILURE_LABELS: Record<DeliveryFailureReason, string> = {
+  [DeliveryFailureReason.BUYER_ABSENT]: 'No había nadie para recibir',
+  [DeliveryFailureReason.WRONG_ADDRESS]: 'La dirección es incorrecta',
+  [DeliveryFailureReason.REJECTED_BY_BUYER]: 'El comprador rechazó la mercadería',
+  [DeliveryFailureReason.UNSAFE_ACCESS]: 'No se pudo acceder de forma segura',
+  [DeliveryFailureReason.OTHER]: 'Otro motivo',
+};
 
 @Injectable()
 export class OrdersService {
@@ -61,6 +83,7 @@ export class OrdersService {
     private readonly deliveryEarnings: DeliveryEarningsService,
     private readonly deliveryVerification: DeliveryVerificationService,
     private readonly deliveryAlerts: DeliveryAlertsService,
+    private readonly privateStorage: PrivateStorageService,
     private readonly places: GooglePlacesService,
     private readonly dataSource: DataSource,
     private readonly stockService: StockService,
@@ -580,7 +603,15 @@ export class OrdersService {
             platformFee: Number(order.deliveryPlatformFeeAmount ?? 0),
           }
         : quote;
-    return { ...this.hideFinancials(order), deliveryPay };
+    // ADR-032: el código de entrega es del comprador; las fotos, claves internas.
+    const { deliveryCode, deliveryCodeAttempts, deliveryProof, deliveryFailure, ...rest } = this.hideFinancials(order);
+    return {
+      ...rest,
+      deliveryCodeAttemptsLeft: Math.max(0, MAX_CODE_ATTEMPTS - (deliveryCodeAttempts ?? 0)),
+      deliveryProof: deliveryProof ? { ...deliveryProof, photoKey: undefined } : null,
+      deliveryFailure: deliveryFailure ? { ...deliveryFailure, photoKey: undefined } : null,
+      deliveryPay,
+    } as unknown as Order & { deliveryPay: DeliveryPayQuote };
   }
 
   async findAllForDelivery(deliveryId: string): Promise<Order[]> {
@@ -611,7 +642,7 @@ export class OrdersService {
     const result = await this.orderRepo
       .createQueryBuilder()
       .update(Order)
-      .set({ assignedDeliveryId: deliveryId, assignedDeliveryAt: () => 'now()' })
+      .set({ assignedDeliveryId: deliveryId, assignedDeliveryAt: () => 'now()', deliveryStage: DeliveryStage.ASSIGNED })
       .where(
         'id = :id AND status = :status AND assigned_driver_id IS NULL AND assigned_delivery_id IS NULL',
         { id, status: OrderStatus.DESPACHADO },
@@ -625,7 +656,7 @@ export class OrdersService {
     }
 
     const claimed = await this.orderRepo.findOne({ where: { id }, relations: ['items'] });
-    return this.hideFinancials(claimed as Order);
+    return this.withDeliveryPay(claimed as Order);
   }
 
   async unassignOrderForDelivery(id: string, deliveryId: string): Promise<Order> {
@@ -636,12 +667,19 @@ export class OrdersService {
       throw new ForbiddenException('Este pedido esta asignado a otro repartidor');
     }
 
+    // ADR-032: una vez retirado ya no se suelta: se entrega o se marca como
+    // no entregado y se devuelve al local.
+    if (order.deliveryStage && order.deliveryStage !== DeliveryStage.ASSIGNED) {
+      throw new BadRequestException('Ya retiraste el pedido: si no podés entregarlo, marcalo como no entregado');
+    }
+
     order.assignedDeliveryId = null;
     order.assignedDeliveryAt = null;
+    order.deliveryStage = null;
     const saved = await this.orderRepo.save(order);
     // ADR-031: vuelve a estar disponible, se avisa a los demás (no al que lo soltó).
     this.notifyDeliveriesAboutOrder(saved, deliveryId);
-    return this.hideFinancials(saved);
+    return this.withDeliveryPay(saved);
   }
 
   // ADR-031: avisa a los repartidores independientes que pueden tomar este
@@ -672,26 +710,164 @@ export class OrdersService {
     })().catch((err) => this.logger.warn(`No se pudo avisar a repartidores del pedido ${order.id}: ${(err as Error).message}`));
   }
 
-  // Marca Entregado un pedido reclamado por un delivery independiente.
-  // Reusa la misma validación de transición que updateStatus, pero sin
-  // companyId (el delivery no pertenece a ninguna empresa, ver ADR-026).
-  async markDeliveredByDelivery(id: string, deliveryId: string, deliveryName: string): Promise<Order> {
+  // ── ADR-032: viaje del repartidor independiente ──────────────────────────
+
+  // Pedido Despachado tomado por este repartidor (si no, error).
+  private async loadDeliveryOrder(id: string, deliveryId: string): Promise<Order> {
     const order = await this.orderRepo.findOne({ where: { id }, relations: ['items'] });
     if (!order) throw new NotFoundException('Pedido no encontrado');
-
     if (order.assignedDeliveryId !== deliveryId) {
       throw new ForbiddenException('Este pedido esta asignado a otro repartidor');
     }
+    if (order.status !== OrderStatus.DESPACHADO) {
+      throw new BadRequestException(`El pedido está ${order.status.toLowerCase()}`);
+    }
+    return order;
+  }
 
-    const validNext = VALID_TRANSITIONS[order.status];
-    if (!validNext.includes(OrderStatus.ENTREGADO)) {
+  private async systemMessage(orderId: string, senderId: string, senderName: string, content: string) {
+    await this.messageRepo.save(
+      this.messageRepo.create({ orderId, sender: MessageSender.SYSTEM, senderId, senderName, content, isPredefined: false }),
+    );
+  }
+
+  // Push al comprador por una etapa del viaje. Best-effort, sin await.
+  private pushToBuyer(order: Order, title: string, body: string): void {
+    this.buyersService
+      .findById(order.buyerId)
+      .then((buyer) =>
+        this.notificationsService.sendToToken(buyer?.fcmToken as string, title, body, {
+          orderId: order.id,
+          type: 'delivery_stage',
+        }),
+      )
+      .catch((err) => this.logger.warn(`No se pudo avisar al comprador ${order.buyerId}: ${(err as Error).message}`));
+  }
+
+  async markPickedUp(id: string, deliveryId: string, deliveryName: string) {
+    const order = await this.loadDeliveryOrder(id, deliveryId);
+    if (order.deliveryStage && order.deliveryStage !== DeliveryStage.ASSIGNED) {
+      throw new BadRequestException('Ya marcaste el retiro de este pedido');
+    }
+    order.deliveryStage = DeliveryStage.PICKED_UP;
+    order.pickedUpAt = new Date();
+    const saved = await this.orderRepo.save(order);
+    await this.systemMessage(id, deliveryId, deliveryName, 'El repartidor retiró el pedido del local y va en camino');
+    this.pushToBuyer(saved, 'Tu pedido va en camino', `${deliveryName} retiró tu pedido ${saved.orderNumber}. Tené a mano tu código de entrega.`);
+    return this.withDeliveryPay(saved);
+  }
+
+  async markArriving(id: string, deliveryId: string, deliveryName: string) {
+    const order = await this.loadDeliveryOrder(id, deliveryId);
+    if (order.deliveryStage !== DeliveryStage.PICKED_UP) {
+      throw new BadRequestException('Primero marcá que retiraste el pedido');
+    }
+    order.deliveryStage = DeliveryStage.ARRIVING;
+    order.arrivingAt = new Date();
+    const saved = await this.orderRepo.save(order);
+    await this.systemMessage(id, deliveryId, deliveryName, 'El repartidor está llegando');
+    this.pushToBuyer(
+      saved,
+      'Tu pedido está llegando',
+      `Tu código de entrega es ${saved.deliveryCode}. Dáselo al repartidor cuando recibas el pedido.`,
+    );
+    return this.withDeliveryPay(saved);
+  }
+
+  // Entrega con el código que dicta el comprador.
+  async markDeliveredByDelivery(
+    id: string,
+    deliveryId: string,
+    deliveryName: string,
+    input: { code?: string; lat?: number; lng?: number } = {},
+  ) {
+    const order = await this.loadDeliveryOrder(id, deliveryId);
+    this.assertCanDeliver(order);
+    if ((order.deliveryCodeAttempts ?? 0) >= MAX_CODE_ATTEMPTS) {
+      throw new ForbiddenException('Se agotaron los intentos del código: cerrá la entrega con una foto');
+    }
+    const code = (input.code ?? '').replace(/\D/g, '');
+    if (!order.deliveryCode || code !== order.deliveryCode) {
+      // Atómico: dos intentos simultáneos no pueden saltear el límite.
+      await this.orderRepo.increment({ id }, 'deliveryCodeAttempts', 1);
+      const left = MAX_CODE_ATTEMPTS - (order.deliveryCodeAttempts ?? 0) - 1;
       throw new BadRequestException(
-        `No se puede pasar de "${order.status}" a "${OrderStatus.ENTREGADO}"`,
+        left > 0
+          ? `El código no coincide. Te quedan ${left} intento${left === 1 ? '' : 's'}`
+          : 'El código no coincide. Se agotaron los intentos: cerrá la entrega con una foto',
       );
     }
+    return this.completeDelivery(order, deliveryId, deliveryName, {
+      method: 'code',
+      ...this.locationProof(order, input),
+      at: new Date().toISOString(),
+    });
+  }
 
+  // Entrega sin código: foto + nota obligatoria (lo recibió otra persona,
+  // el comprador no encuentra el código, etc.).
+  async markDeliveredWithPhoto(
+    id: string,
+    deliveryId: string,
+    deliveryName: string,
+    file: { buffer: Buffer; size: number } | undefined,
+    input: { note?: string; lat?: number; lng?: number },
+  ) {
+    const order = await this.loadDeliveryOrder(id, deliveryId);
+    this.assertCanDeliver(order);
+    const note = input.note?.trim() ?? '';
+    if (note.length < 5) throw new BadRequestException('Contá quién recibió el pedido (por ejemplo: "lo recibió Juan en portería")');
+    const photoKey = await this.storeDeliveryPhoto(order.id, 'proof', file);
+    return this.completeDelivery(order, deliveryId, deliveryName, {
+      method: 'photo',
+      photoKey,
+      note: note.slice(0, 500),
+      ...this.locationProof(order, input),
+      at: new Date().toISOString(),
+    });
+  }
+
+  private assertCanDeliver(order: Order) {
+    if (order.deliveryStage !== DeliveryStage.PICKED_UP && order.deliveryStage !== DeliveryStage.ARRIVING) {
+      throw new BadRequestException(
+        order.deliveryStage === DeliveryStage.FAILED || order.deliveryStage === DeliveryStage.RETURNED
+          ? 'Este pedido se marcó como no entregado'
+          : 'Primero marcá que retiraste el pedido',
+      );
+    }
+  }
+
+  private locationProof(order: Order, input: { lat?: number; lng?: number }) {
+    const lat = Number(input.lat);
+    const lng = Number(input.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return {};
+    const geo = order.deliveryGeo;
+    const distanceMeters = geo?.lat != null && geo?.lng != null ? Math.round(distanceKm({ lat, lng }, geo) * 1000) : null;
+    return { lat, lng, distanceMeters };
+  }
+
+  private async storeDeliveryPhoto(
+    orderId: string,
+    kind: 'proof' | 'failure',
+    file: { buffer: Buffer; size: number } | undefined,
+  ): Promise<string> {
+    if (!file?.buffer?.length) throw new BadRequestException('Falta la foto');
+    if (file.size > MAX_DOCUMENT_BYTES) throw new BadRequestException('La foto supera los 8 MB');
+    const detected = detectFileType(file.buffer);
+    if (!detected || detected.mime === 'application/pdf') {
+      throw new BadRequestException('Subí una foto (JPG, PNG o WEBP)');
+    }
+    const key = `orders/${orderId}/${kind}/${randomUUID()}.${detected.ext}`;
+    await this.privateStorage.put(key, file.buffer, detected.mime);
+    return key;
+  }
+
+  // Cierra la entrega: estado, ganancia del repartidor (ADR-029), prueba,
+  // mensaje y aviso al comprador.
+  private async completeDelivery(order: Order, deliveryId: string, deliveryName: string, proof: DeliveryProof) {
     order.status = OrderStatus.ENTREGADO;
     order.actualDeliveryDate = new Date();
+    order.deliveryProof = proof;
 
     // ADR-029: ganancia del repartidor (foto en el pedido + libro). El envío
     // deja de ser del comercio: lo cobra el repartidor (y la comisión de
@@ -708,26 +884,120 @@ export class OrdersService {
       return result;
     });
 
-    // Ver updateStatus: ahi se genera un mensaje de sistema por cada cambio
-    // de estado, pero este metodo (flujo de delivery independiente, ADR-026)
-    // no pasaba por esa transaccion y se habia quedado sin el suyo -- bug
-    // encontrado por QA (el pedido quedaba "Entregado" sin avisarle nada al
-    // comprador en el chat del pedido).
-    await this.messageRepo.save(
-      this.messageRepo.create({
-        orderId: id,
-        sender: MessageSender.SYSTEM,
-        senderId: deliveryId,
-        senderName: deliveryName,
-        content: `Estado actualizado a: ${OrderStatus.ENTREGADO}`,
-        isPredefined: false,
-      }),
+    await this.systemMessage(
+      order.id,
+      deliveryId,
+      deliveryName,
+      proof.method === 'code'
+        ? `Estado actualizado a: ${OrderStatus.ENTREGADO} (confirmado con el código de entrega)`
+        : `Estado actualizado a: ${OrderStatus.ENTREGADO} (sin código, con foto: "${proof.note}")`,
     );
-
-    // Antes este flujo no avisaba al comprador ni por push ni por mail.
     this.notifyBuyer(saved, OrderStatus.ENTREGADO);
-
     return this.withDeliveryPay(saved);
+  }
+
+  async markDeliveryFailed(
+    id: string,
+    deliveryId: string,
+    deliveryName: string,
+    input: { reason: DeliveryFailureReason; note?: string },
+    file?: { buffer: Buffer; size: number },
+  ) {
+    const order = await this.loadDeliveryOrder(id, deliveryId);
+    if (order.deliveryStage !== DeliveryStage.PICKED_UP && order.deliveryStage !== DeliveryStage.ARRIVING) {
+      throw new BadRequestException(
+        order.deliveryStage === DeliveryStage.ASSIGNED || !order.deliveryStage
+          ? 'Todavía no retiraste el pedido: si no lo podés llevar, soltalo'
+          : 'Este pedido ya se marcó como no entregado',
+      );
+    }
+    if (!Object.values(DeliveryFailureReason).includes(input.reason)) throw new BadRequestException('Motivo inválido');
+    const note = input.note?.trim() || null;
+    if (input.reason === DeliveryFailureReason.OTHER && (!note || note.length < 5)) {
+      throw new BadRequestException('Contá qué pasó');
+    }
+    const photoKey = file?.buffer?.length ? await this.storeDeliveryPhoto(order.id, 'failure', file) : undefined;
+
+    order.deliveryStage = DeliveryStage.FAILED;
+    order.deliveryFailure = {
+      reason: input.reason,
+      note: note?.slice(0, 500) ?? null,
+      ...(photoKey ? { photoKey } : {}),
+      deliveryId,
+      at: new Date().toISOString(),
+    };
+    const saved = await this.orderRepo.save(order);
+    await this.systemMessage(
+      id,
+      deliveryId,
+      deliveryName,
+      `No se pudo entregar: ${FAILURE_LABELS[input.reason]}${note ? ` ("${note}")` : ''}. La mercadería vuelve al local.`,
+    );
+    this.pushToBuyer(saved, 'No pudimos entregar tu pedido', `${FAILURE_LABELS[input.reason]}. Escribile al vendedor desde el pedido para coordinar.`);
+    return this.withDeliveryPay(saved);
+  }
+
+  async markReturnedByDelivery(id: string, deliveryId: string, deliveryName: string) {
+    const order = await this.loadDeliveryOrder(id, deliveryId);
+    return this.markReturned(order, 'delivery', deliveryId, deliveryName).then((o) => this.withDeliveryPay(o));
+  }
+
+  async markReturnedByCompany(id: string, companyId: string, userId: string, userName: string) {
+    const order = await this.orderRepo.findOne({ where: { id, companyId } });
+    if (!order) throw new NotFoundException('Pedido no encontrado');
+    return this.markReturned(order, 'company', userId, userName).then((o) => this.hideFinancials(o));
+  }
+
+  private async markReturned(order: Order, by: 'delivery' | 'company', actorId: string, actorName: string) {
+    if (order.deliveryStage !== DeliveryStage.FAILED || !order.deliveryFailure) {
+      throw new BadRequestException('Solo se registra la devolución de un pedido que no se pudo entregar');
+    }
+    order.deliveryStage = DeliveryStage.RETURNED;
+    order.deliveryFailure = { ...order.deliveryFailure, returnedAt: new Date().toISOString(), returnedBy: by };
+    const saved = await this.orderRepo.save(order);
+    await this.systemMessage(
+      order.id,
+      actorId,
+      actorName,
+      by === 'delivery' ? 'El repartidor devolvió la mercadería al local' : 'El local recibió la mercadería devuelta',
+    );
+    return saved;
+  }
+
+  // El comercio vuelve a despachar un pedido devuelto: queda libre para
+  // otro repartidor (mismo código) y se avisa a los de la zona.
+  async redispatch(id: string, companyId: string, userId: string, userName: string) {
+    const order = await this.orderRepo.findOne({ where: { id, companyId } });
+    if (!order) throw new NotFoundException('Pedido no encontrado');
+    if (order.status !== OrderStatus.DESPACHADO || order.deliveryStage !== DeliveryStage.RETURNED) {
+      throw new BadRequestException('Solo se puede volver a despachar un pedido devuelto al local');
+    }
+    order.assignedDeliveryId = null;
+    order.assignedDeliveryAt = null;
+    order.deliveryStage = null;
+    order.pickedUpAt = null;
+    order.arrivingAt = null;
+    order.deliveryCodeAttempts = 0;
+    order.deliveryFailure = null;
+    const saved = await this.orderRepo.save(order);
+    await this.systemMessage(id, userId, userName, 'El local volvió a despachar el pedido: lo va a llevar otro repartidor');
+    this.notifyDeliveriesAboutOrder(saved);
+    return this.hideFinancials(saved);
+  }
+
+  // Foto de entrega o de entrega fallida (bucket privado). Solo el comercio
+  // del pedido o SuperAdmin.
+  async getDeliveryPhoto(id: string, user: { companyId?: string; role?: string; email?: string }, kind: 'proof' | 'failure') {
+    const order = await this.orderRepo.findOne({ where: { id } });
+    if (!order || (order.companyId !== user.companyId && user.role !== UserRole.SUPER_ADMIN)) {
+      throw new NotFoundException('Pedido no encontrado');
+    }
+    const key = kind === 'proof' ? order.deliveryProof?.photoKey : order.deliveryFailure?.photoKey;
+    if (!key) throw new NotFoundException('Este pedido no tiene foto');
+    const body = await this.privateStorage.get(key);
+    this.logger.log(`Foto ${kind} del pedido ${order.orderNumber} vista por ${user.email ?? 'usuario'}`);
+    const ext = key.split('.').pop();
+    return { body, contentType: ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg' };
   }
 
   // Lo que le queda al comercio (ADR-029): total − comisión − fee MP y, si lo
@@ -776,6 +1046,7 @@ export class OrdersService {
           invoice: order.afipInvoiceNumber
             ? { type: order.afipInvoiceType, number: order.afipInvoiceNumber, cae: order.afipCae }
             : null,
+          deliveryCode: order.fleetType === FleetType.RETIRO_LOCAL ? null : order.deliveryCode,
         });
       })
       .catch((err) => this.logger.warn(`No se pudo notificar al comprador ${order.buyerId}: ${(err as Error).message}`));
@@ -847,6 +1118,12 @@ export class OrdersService {
         order.assignedDriverId !== userId
       ) {
         throw new ForbiddenException('Este pedido esta asignado a otro repartidor');
+      }
+
+      // ADR-032: con repartidor independiente, solo él cierra la entrega
+      // (con código o foto); si no, se salteaba la prueba y no cobraba.
+      if (dto.status === OrderStatus.ENTREGADO && order.assignedDeliveryId) {
+        throw new ForbiddenException('Este pedido lo está llevando un repartidor de ObraYa: él confirma la entrega');
       }
 
       // Validar transición

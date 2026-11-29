@@ -288,6 +288,50 @@ export interface Order {
   paymentStatus?: string;
   // ADR-029: solo en los endpoints del repartidor independiente.
   deliveryPay?: DeliveryPayQuote;
+  // ADR-032: viaje y prueba de entrega. deliveryCode solo lo reciben el
+  // comprador y el comercio; el repartidor recibe deliveryCodeAttemptsLeft.
+  fleetType?: string | null;
+  deliveryCode?: string | null;
+  deliveryCodeAttemptsLeft?: number;
+  deliveryStage?: DeliveryStage | null;
+  pickedUpAt?: Date | string | null;
+  arrivingAt?: Date | string | null;
+  deliveryProof?: DeliveryProof | null;
+  deliveryFailure?: DeliveryFailure | null;
+}
+
+// ─── Viaje y prueba de entrega (ADR-032) ────────────────────────────────────
+
+export type DeliveryStage = 'assigned' | 'picked_up' | 'arriving' | 'failed' | 'returned';
+
+export type DeliveryFailureReason = 'buyer_absent' | 'wrong_address' | 'rejected_by_buyer' | 'unsafe_access' | 'other';
+
+export const DELIVERY_FAILURE_LABELS: Record<DeliveryFailureReason, string> = {
+  buyer_absent: 'No había nadie para recibir',
+  wrong_address: 'La dirección es incorrecta',
+  rejected_by_buyer: 'El comprador rechazó la mercadería',
+  unsafe_access: 'No se pudo acceder de forma segura',
+  other: 'Otro motivo',
+};
+
+export interface DeliveryProof {
+  method: 'code' | 'photo';
+  photoKey?: string;
+  note?: string;
+  lat?: number;
+  lng?: number;
+  distanceMeters?: number | null;
+  at: string;
+}
+
+export interface DeliveryFailure {
+  reason: DeliveryFailureReason;
+  note?: string | null;
+  photoKey?: string;
+  deliveryId: string;
+  at: string;
+  returnedAt?: string;
+  returnedBy?: 'delivery' | 'company';
 }
 
 // ─── Ganancias de repartidores independientes (ADR-029) ─────────────────────

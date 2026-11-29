@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, X, Wallet, Banknote, ShieldCheck, Bell, BellOff, Loader2 } from 'lucide-react';
 import { PlaceSearch } from '@/components/geo/PlaceSearch';
+import { STAGE_LABELS, TripActions } from '@/components/delivery/TripActions';
 import { api, formatARS } from '@/lib/api';
 import { useStoredDelivery, deliveryLogout, VehicleType, VEHICLE_LABELS, capacityLabel } from '@/lib/delivery-auth';
 import type { DeliveryVerificationStatus, GeoArea, Order } from '@obraya/shared';
@@ -71,10 +72,6 @@ export default function DeliveryOrdersPage() {
     },
   });
 
-  const deliveredMutation = useMutation({
-    mutationFn: (id: string) => api.put(`/delivery-orders/${id}/delivered`),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['delivery-orders-mine'] }),
-  });
 
   if (!ready) return <div className="min-h-screen bg-slate-50"><Header /></div>;
 
@@ -150,9 +147,7 @@ export default function DeliveryOrdersPage() {
                 fresh={tab === 'available' && freshIds.has(order.id)}
                 tab={tab}
                 onClaim={() => claimMutation.mutate(order.id)}
-                onDelivered={() => deliveredMutation.mutate(order.id)}
                 claiming={claimMutation.isPending}
-                delivering={deliveredMutation.isPending}
               />
             ))}
           </div>
@@ -209,17 +204,13 @@ function OrderRow({
   fresh,
   tab,
   onClaim,
-  onDelivered,
   claiming,
-  delivering,
 }: {
   order: Order;
   fresh?: boolean;
   tab: 'available' | 'mine';
   onClaim: () => void;
-  onDelivered: () => void;
   claiming: boolean;
-  delivering: boolean;
 }) {
   const itemCount = order.items?.reduce((s, it) => s + it.quantity, 0) ?? 0;
   const address = order.deliveryAddress;
@@ -230,7 +221,9 @@ function OrderRow({
         <p className="font-bold text-slate-900 text-sm">Pedido #{order.orderNumber}</p>
         {fresh && <span className="text-[11px] font-bold text-white bg-orange-500 px-2 py-0.5 rounded-full">Nuevo</span>}
         <span className="text-xs font-semibold text-orange-600 bg-orange-50 px-2 py-0.5 rounded-full">
-          {order.status}
+          {tab === 'mine' && order.status === 'Despachado' && order.deliveryStage
+            ? STAGE_LABELS[order.deliveryStage]
+            : order.status}
         </span>
       </div>
       {address && (
@@ -274,16 +267,9 @@ function OrderRow({
         >
           {claiming ? 'Reclamando...' : 'Reclamar pedido'}
         </button>
-      ) : order.status !== 'Entregado' ? (
-        <button
-          onClick={onDelivered}
-          disabled={delivering}
-          className="w-full py-2.5 bg-emerald-500 text-white rounded-xl font-bold text-sm hover:bg-emerald-600 disabled:opacity-60 transition-colors flex items-center justify-center gap-2"
-        >
-          <CheckCircle2 size={16} />
-          {delivering ? 'Marcando...' : 'Marcar como entregado'}
-        </button>
-      ) : null}
+      ) : (
+        <TripActions order={order} />
+      )}
     </div>
   );
 }

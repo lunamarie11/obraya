@@ -3,7 +3,7 @@
 import React from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { MapPin, Package, RotateCcw, ShoppingBag, Star } from 'lucide-react';
+import { KeyRound, MapPin, Package, RotateCcw, ShoppingBag, Star, Truck } from 'lucide-react';
 import { clsx } from 'clsx';
 import { api, formatARS } from '@/lib/api';
 import { addToCart } from '@/lib/cart';
@@ -11,7 +11,7 @@ import { getMyReviews, createReview } from '@/lib/marketplace';
 import { MarketplaceHeader } from '@/components/marketplace/MarketplaceHeader';
 import { BottomTabBar } from '@/components/nav/BottomTabBar';
 import { OrderStatusStepper } from '@/components/order/OrderStatusStepper';
-import type { Order } from '@obraya/shared';
+import { DELIVERY_FAILURE_LABELS, type Order } from '@obraya/shared';
 
 async function fetchOrder(orderId: string): Promise<Order> {
   return api.get(`/buyer-orders/${orderId}`).then((r) => r.data);
@@ -24,6 +24,8 @@ export default function OrderDetailPage({ params }: { params: { id: string } }) 
   const { data: order, isLoading, error } = useQuery({
     queryKey: ['order', id],
     queryFn: () => fetchOrder(id),
+    // ADR-032: mientras viaja, se actualiza sola (retiro, llegando, entregado).
+    refetchInterval: (q) => (q.state.data?.status === 'Despachado' ? 20_000 : false),
   });
 
   function handleReorder() {
@@ -85,6 +87,9 @@ export default function OrderDetailPage({ params }: { params: { id: string } }) 
             <p className="text-sm text-red-500 mt-4">Motivo: {order.rejectionReason}</p>
           )}
         </div>
+
+        {/* ADR-032: código de entrega y etapa del viaje */}
+        {order.status === 'Despachado' && order.fleetType !== 'retiro_local' && <DeliveryTripCard order={order} />}
 
         {/* ADR-028: retiro en el local */}
         {(order as any).fleetType === 'retiro_local' && (
@@ -252,6 +257,50 @@ function ReviewSection({ orderId }: { orderId: string }) {
             {submitting ? 'Enviando...' : 'Enviar calificación'}
           </button>
         </>
+      )}
+    </div>
+  );
+}
+
+// ADR-032: el comprador ve en qué va el viaje y su código de entrega, que le
+// tiene que dictar al repartidor cuando recibe el pedido.
+function DeliveryTripCard({ order }: { order: Order }) {
+  const time = (d?: Date | string | null) =>
+    d ? new Date(d).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  const stage = order.deliveryStage;
+  const text =
+    stage === 'arriving'
+      ? { title: 'El repartidor está llegando', detail: `Avisó a las ${time(order.arrivingAt)}.` }
+      : stage === 'picked_up'
+        ? { title: 'Tu pedido va en camino', detail: `Salió del local a las ${time(order.pickedUpAt)}.` }
+        : stage === 'assigned'
+          ? { title: 'Un repartidor tomó tu pedido', detail: 'Lo está por retirar del local.' }
+          : stage === 'failed' || stage === 'returned'
+            ? {
+                title: 'No pudimos entregar tu pedido',
+                detail: `${order.deliveryFailure ? DELIVERY_FAILURE_LABELS[order.deliveryFailure.reason] : ''}. Escribile al vendedor para coordinar una nueva entrega.`,
+              }
+            : { title: 'Buscando repartidor', detail: 'Tu pedido está listo y esperando que lo retiren.' };
+
+  return (
+    <div className="card-ios p-5 space-y-4">
+      <div className="flex items-start gap-3">
+        <Truck size={20} className="text-orange-500 shrink-0 mt-0.5" />
+        <div>
+          <p className="font-bold text-slate-900">{text.title}</p>
+          <p className="text-sm text-slate-500">{text.detail}</p>
+        </div>
+      </div>
+      {order.deliveryCode && stage !== 'failed' && stage !== 'returned' && (
+        <div className="rounded-2xl bg-orange-50 border border-orange-200 p-4 text-center">
+          <p className="text-xs font-semibold text-orange-700 uppercase tracking-wide flex items-center justify-center gap-1.5">
+            <KeyRound size={13} /> Código de entrega
+          </p>
+          <p className="text-4xl font-extrabold tracking-[0.4em] text-slate-900 mt-1 pl-[0.4em]">{order.deliveryCode}</p>
+          <p className="text-xs text-slate-600 mt-2">
+            Dáselo al repartidor solo cuando tengas el pedido en tus manos. Si recibe otra persona, pasale el código.
+          </p>
+        </div>
       )}
     </div>
   );

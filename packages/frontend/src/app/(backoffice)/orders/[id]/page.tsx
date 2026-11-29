@@ -11,8 +11,9 @@ import { es } from 'date-fns/locale';
 import { clsx } from 'clsx';
 import {
   ArrowLeft, CheckCircle, XCircle, Truck, Package,
-  Send, MapPin, Phone, Mail, AlertCircle,
+  Send, MapPin, Phone, Mail, AlertCircle, Camera, KeyRound, Loader2, RotateCcw, X,
 } from 'lucide-react';
+import { DELIVERY_FAILURE_LABELS, type Order as SharedOrder } from '@obraya/shared';
 
 const STATUS_FLOW: Record<string, { next: string; label: string } | null> = {
   Nuevo:       { next: 'Aceptado',    label: 'Aceptar pedido' },
@@ -109,7 +110,9 @@ export default function OrderDetailPage() {
     );
   }
 
-  const nextStep = STATUS_FLOW[order.status];
+  // ADR-032: si lo lleva un repartidor de ObraYa, solo él cierra la entrega
+  // (con el código del comprador o foto).
+  const nextStep = order.status === 'Despachado' && order.assignedDeliveryId ? null : STATUS_FLOW[order.status];
   const isFinal = order.status === 'Entregado' || order.status === 'Cancelado';
 
   return (
@@ -151,7 +154,8 @@ export default function OrderDetailPage() {
                 {updateStatus.isPending ? 'Guardando...' : nextStep.label}
               </button>
             )}
-            {!isFinal && (
+            {/* Despachado ya facturó y descontó stock: no se cancela desde acá (ADR-032). */}
+            {!isFinal && order.status !== 'Despachado' && (
               <button
                 onClick={() => setCancelModal(true)}
                 className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold text-red-500 bg-red-50 border border-red-200 hover:bg-red-100 transition-colors"
@@ -167,6 +171,8 @@ export default function OrderDetailPage() {
 
           {/* Columna izquierda: Items + Chat */}
           <div className="md:col-span-2 space-y-5">
+
+            {order.status !== 'Cancelado' && order.assignedDeliveryId && <DeliveryTripPanel order={order} />}
 
             {/* Items */}
             <div className="card overflow-hidden">
@@ -400,6 +406,146 @@ export default function OrderDetailPage() {
                 {updateStatus.isPending ? '...' : 'Cancelar pedido'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ADR-032: viaje del repartidor de ObraYa, prueba de entrega y entrega
+// fallida (devolución y volver a despachar).
+function DeliveryTripPanel({ order }: { order: SharedOrder & Record<string, any> }) {
+  const qc = useQueryClient();
+  const [photo, setPhoto] = useState<{ url: string; label: string } | null>(null);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+
+  const action = useMutation({
+    mutationFn: (kind: 'delivery-returned' | 'redispatch') => api.put(`/orders/${order.id}/${kind}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['order', order.id] }),
+  });
+
+  const openPhoto = async (kind: 'proof' | 'failure', label: string) => {
+    setPhotoError(null);
+    try {
+      const res = await api.get(`/orders/${order.id}/delivery-photos/${kind}`, { responseType: 'blob' });
+      setPhoto({ url: URL.createObjectURL(res.data as Blob), label });
+    } catch {
+      setPhotoError('No se pudo abrir la foto.');
+    }
+  };
+  const closePhoto = () => {
+    if (photo) URL.revokeObjectURL(photo.url);
+    setPhoto(null);
+  };
+
+  const t = (d?: string | Date | null) => (d ? format(new Date(d), "d MMM HH:mm", { locale: es }) : null);
+  const steps: Array<{ label: string; at: string | null }> = [
+    { label: 'Lo tomó un repartidor', at: t(order.assignedDeliveryAt) },
+    { label: 'Retirado del local', at: t(order.pickedUpAt) },
+    { label: 'Llegando', at: t(order.arrivingAt) },
+    { label: 'Entregado', at: order.status === 'Entregado' ? t(order.actualDeliveryDate) : null },
+  ];
+  const failure = order.deliveryFailure;
+  const proof = order.deliveryProof;
+
+  return (
+    <div className="card p-5 space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <Truck size={15} className="text-slate-500" />
+          <h2 className="font-semibold text-slate-700 text-sm">Entrega con repartidor de ObraYa</h2>
+        </div>
+        {order.deliveryCode && order.status === 'Despachado' && (
+          <span className="text-xs text-slate-500 flex items-center gap-1" title="Solo por si el comprador te lo pide: el repartidor no lo tiene">
+            <KeyRound size={12} /> Código del comprador: <strong className="font-mono">{order.deliveryCode}</strong>
+          </span>
+        )}
+      </div>
+
+      <ol className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+        {steps.map((st) => (
+          <li key={st.label} className={clsx('rounded-xl border px-3 py-2', st.at ? 'border-green-200 bg-green-50' : 'border-slate-200')}>
+            <p className={clsx('text-xs font-semibold', st.at ? 'text-green-700' : 'text-slate-400')}>{st.label}</p>
+            <p className="text-[11px] text-slate-500">{st.at ?? '—'}</p>
+          </li>
+        ))}
+      </ol>
+
+      {proof && (
+        <div className="text-sm text-slate-600 bg-slate-50 rounded-xl px-4 py-3 space-y-1">
+          <p>
+            <strong>Prueba de entrega:</strong>{' '}
+            {proof.method === 'code' ? 'el comprador dio su código.' : `sin código, con foto. "${proof.note}"`}
+          </p>
+          {proof.distanceMeters != null && (
+            <p className={clsx('text-xs', proof.distanceMeters > 300 ? 'text-amber-600' : 'text-slate-500')}>
+              El repartidor estaba a {proof.distanceMeters} m de la dirección al confirmar.
+            </p>
+          )}
+          {proof.method === 'photo' && (
+            <button onClick={() => openPhoto('proof', 'Foto de la entrega')} className="text-xs font-semibold text-orange-600 flex items-center gap-1">
+              <Camera size={12} /> Ver foto
+            </button>
+          )}
+        </div>
+      )}
+
+      {failure && (
+        <div className="text-sm bg-amber-50 border border-amber-200 rounded-xl px-4 py-3 space-y-2">
+          <p className="text-amber-800">
+            <strong>No se pudo entregar:</strong> {DELIVERY_FAILURE_LABELS[failure.reason as keyof typeof DELIVERY_FAILURE_LABELS]}
+            {failure.note ? ` — "${failure.note}"` : ''} ({t(failure.at)})
+          </p>
+          {failure.photoKey && (
+            <button onClick={() => openPhoto('failure', 'Foto de la entrega fallida')} className="text-xs font-semibold text-orange-600 flex items-center gap-1">
+              <Camera size={12} /> Ver foto
+            </button>
+          )}
+          {order.deliveryStage === 'failed' && (
+            <>
+              <p className="text-xs text-amber-700">El repartidor tiene que devolver la mercadería. Cuando la recibas, confirmalo.</p>
+              <button
+                onClick={() => action.mutate('delivery-returned')}
+                disabled={action.isPending}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-white border border-amber-300 text-amber-800 disabled:opacity-60"
+              >
+                Recibí la devolución
+              </button>
+            </>
+          )}
+          {order.deliveryStage === 'returned' && (
+            <>
+              <p className="text-xs text-amber-700">
+                La mercadería volvió al local {failure.returnedAt ? `(${t(failure.returnedAt)})` : ''}. Coordiná con el comprador y volvé
+                a despacharlo: lo va a llevar otro repartidor.
+              </p>
+              <button
+                onClick={() => action.mutate('redispatch')}
+                disabled={action.isPending}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-orange-500 text-white flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {action.isPending ? <Loader2 size={12} className="animate-spin" /> : <RotateCcw size={12} />}
+                Volver a despachar
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {action.isError && (
+        <p className="text-xs text-red-600">{(action.error as any)?.response?.data?.message ?? 'No se pudo actualizar.'}</p>
+      )}
+      {photoError && <p className="text-xs text-red-600">{photoError}</p>}
+
+      {photo && (
+        <div className="fixed inset-0 z-50 bg-black/80 flex flex-col" onClick={closePhoto}>
+          <div className="flex items-center justify-between px-4 h-12 text-white">
+            <p className="text-sm font-semibold">{photo.label}</p>
+            <button onClick={closePhoto} aria-label="Cerrar"><X size={18} /></button>
+          </div>
+          <div className="flex-1 min-h-0 flex items-center justify-center p-4">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={photo.url} alt={photo.label} className="max-w-full max-h-full object-contain rounded-lg" />
           </div>
         </div>
       )}

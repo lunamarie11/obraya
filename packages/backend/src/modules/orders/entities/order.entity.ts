@@ -8,7 +8,9 @@ import {
   OneToMany,
   JoinColumn,
   Index,
+  BeforeInsert,
 } from 'typeorm';
+import { randomInt } from 'crypto';
 import { Company, FleetType } from '../../users/entities/company.entity';
 import { OrderItem } from './order-item.entity';
 import { OrderMessage } from './order-message.entity';
@@ -37,6 +39,48 @@ export const VALID_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   [OrderStatus.ENTREGADO]:   [],
   [OrderStatus.CANCELADO]:   [],
 };
+
+// ADR-032: etapas del viaje de un pedido con repartidor independiente. El
+// estado del pedido sigue en Despachado hasta Entregado.
+export enum DeliveryStage {
+  ASSIGNED = 'assigned', // lo tomó
+  PICKED_UP = 'picked_up', // lo retiró del local, va en camino
+  ARRIVING = 'arriving', // está llegando
+  FAILED = 'failed', // no se pudo entregar
+  RETURNED = 'returned', // la mercadería volvió al local
+}
+
+export enum DeliveryFailureReason {
+  BUYER_ABSENT = 'buyer_absent',
+  WRONG_ADDRESS = 'wrong_address',
+  REJECTED_BY_BUYER = 'rejected_by_buyer',
+  UNSAFE_ACCESS = 'unsafe_access',
+  OTHER = 'other',
+}
+
+export interface DeliveryProof {
+  method: 'code' | 'photo';
+  photoKey?: string; // bucket privado (ADR-030)
+  note?: string;
+  lat?: number;
+  lng?: number;
+  distanceMeters?: number | null; // a la dirección de entrega, si se conoce
+  at: string;
+}
+
+export interface DeliveryFailure {
+  reason: DeliveryFailureReason;
+  note?: string | null;
+  photoKey?: string;
+  deliveryId: string;
+  at: string;
+  returnedAt?: string;
+  returnedBy?: 'delivery' | 'company';
+}
+
+export function generateDeliveryCode(): string {
+  return String(randomInt(0, 10000)).padStart(4, '0');
+}
 
 @Entity('orders')
 export class Order {
@@ -220,6 +264,36 @@ export class Order {
   // pedido (envío − comisión de ObraYa sobre el envío) y de esa comisión.
   // Null si no lo entregó un repartidor independiente. Si no es null, el
   // envío completo ya no forma parte de netAmountToCompany.
+  // ── ADR-032: viaje y prueba de entrega ──────────────────────────────────
+
+  // Código que el comprador le dicta al repartidor al recibir. Nunca se le
+  // devuelve al repartidor.
+  @Column({ name: 'delivery_code', type: 'varchar', length: 4, nullable: true })
+  deliveryCode: string | null;
+
+  @Column({ name: 'delivery_code_attempts', type: 'int', default: 0 })
+  deliveryCodeAttempts: number;
+
+  @Column({ name: 'delivery_stage', type: 'enum', enum: DeliveryStage, enumName: 'order_delivery_stage_enum', nullable: true })
+  deliveryStage: DeliveryStage | null;
+
+  @Column({ name: 'picked_up_at', type: 'timestamptz', nullable: true })
+  pickedUpAt: Date | null;
+
+  @Column({ name: 'arriving_at', type: 'timestamptz', nullable: true })
+  arrivingAt: Date | null;
+
+  @Column({ name: 'delivery_proof', type: 'jsonb', nullable: true })
+  deliveryProof: DeliveryProof | null;
+
+  @Column({ name: 'delivery_failure', type: 'jsonb', nullable: true })
+  deliveryFailure: DeliveryFailure | null;
+
+  @BeforeInsert()
+  assignDeliveryCode() {
+    if (!this.deliveryCode) this.deliveryCode = generateDeliveryCode();
+  }
+
   @Column({ name: 'delivery_earning_amount', type: 'bigint', nullable: true })
   deliveryEarningAmount: number | null;
 

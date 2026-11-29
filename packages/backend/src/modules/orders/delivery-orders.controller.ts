@@ -1,4 +1,9 @@
-import { Controller, Get, Post, Put, Param, UseGuards, ParseUUIDPipe } from '@nestjs/common';
+import { Body, Controller, Get, Post, Put, Param, UseGuards, ParseUUIDPipe, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
+import { DeliverWithCodeDto } from './dto/delivery-trip.dto';
+import { DeliveryFailureReason } from './entities/order.entity';
+import { MAX_DOCUMENT_BYTES } from '../delivery/verification-rules';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
 import { DeliveryJwtAuthGuard } from '../delivery/guards/delivery-jwt-auth.guard';
@@ -38,10 +43,64 @@ export class DeliveryOrdersController {
     return this.ordersService.unassignOrderForDelivery(id, delivery.id);
   }
 
-  @Put(':id/delivered')
-  @ApiOperation({ summary: 'Marcar un pedido propio como entregado' })
-  async delivered(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() delivery: any) {
-    const deliveryName = `${delivery.firstName ?? ''} ${delivery.lastName ?? ''}`.trim();
-    return this.ordersService.markDeliveredByDelivery(id, delivery.id, deliveryName);
+  // ── ADR-032: etapas del viaje y prueba de entrega ───────────────────────
+
+  @Put(':id/picked-up')
+  @ApiOperation({ summary: 'Retiré el pedido del local (va en camino)' })
+  async pickedUp(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() delivery: any) {
+    return this.ordersService.markPickedUp(id, delivery.id, nameOf(delivery));
   }
+
+  @Put(':id/arriving')
+  @ApiOperation({ summary: 'Estoy llegando (avisa al comprador)' })
+  async arriving(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() delivery: any) {
+    return this.ordersService.markArriving(id, delivery.id, nameOf(delivery));
+  }
+
+  @Put(':id/delivered')
+  @ApiOperation({ summary: 'Entregado, con el código de 4 dígitos que dicta el comprador' })
+  async delivered(@Param('id', ParseUUIDPipe) id: string, @Body() dto: DeliverWithCodeDto, @CurrentUser() delivery: any) {
+    return this.ordersService.markDeliveredByDelivery(id, delivery.id, nameOf(delivery), dto);
+  }
+
+  @Post(':id/delivered-with-photo')
+  @ApiOperation({ summary: 'Entregado sin código: foto + quién lo recibió' })
+  @UseInterceptors(FileInterceptor('photo', { storage: memoryStorage(), limits: { fileSize: MAX_DOCUMENT_BYTES, files: 1 } }))
+  async deliveredWithPhoto(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() photo: Express.Multer.File,
+    @Body('note') note: string,
+    @Body('lat') lat: string,
+    @Body('lng') lng: string,
+    @CurrentUser() delivery: any,
+  ) {
+    return this.ordersService.markDeliveredWithPhoto(id, delivery.id, nameOf(delivery), photo, {
+      note,
+      lat: lat ? Number(lat) : undefined,
+      lng: lng ? Number(lng) : undefined,
+    });
+  }
+
+  @Post(':id/failed')
+  @ApiOperation({ summary: 'No se pudo entregar (motivo, nota y foto opcional)' })
+  @UseInterceptors(FileInterceptor('photo', { storage: memoryStorage(), limits: { fileSize: MAX_DOCUMENT_BYTES, files: 1 } }))
+  async failed(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() photo: Express.Multer.File | undefined,
+    @Body('reason') reason: DeliveryFailureReason,
+    @Body('note') note: string,
+    @CurrentUser() delivery: any,
+  ) {
+    return this.ordersService.markDeliveryFailed(id, delivery.id, nameOf(delivery), { reason, note }, photo);
+  }
+
+  @Put(':id/returned')
+  @ApiOperation({ summary: 'Devolví la mercadería al local' })
+  async returned(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() delivery: any) {
+    return this.ordersService.markReturnedByDelivery(id, delivery.id, nameOf(delivery));
+  }
+}
+
+function nameOf(delivery: { firstName?: string; lastName?: string }): string {
+  return `${delivery.firstName ?? ''} ${delivery.lastName ?? ''}`.trim() || 'Repartidor';
 }

@@ -8,7 +8,10 @@ import {
   Query,
   UseGuards,
   ParseUUIDPipe,
+  ParseEnumPipe,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
@@ -100,5 +103,35 @@ export class OrdersController {
   @ApiOperation({ summary: 'Crear un nuevo pedido' })
   async create(@Body() dto: CreateOrderDto, @CurrentUser() user: any) {
     return this.ordersService.create(user.companyId, user.id, dto);
+  }
+
+  // ── ADR-032: entrega fallida y prueba de entrega ─────────────────────────
+
+  @Put(':id/delivery-returned')
+  @ApiOperation({ summary: 'El local recibió la mercadería de una entrega fallida' })
+  @Roles(UserRole.ADMIN, UserRole.LOGISTICA, UserRole.VENDEDOR)
+  async deliveryReturned(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    return this.ordersService.markReturnedByCompany(id, user.companyId, user.id, `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim());
+  }
+
+  @Put(':id/redispatch')
+  @ApiOperation({ summary: 'Volver a despachar un pedido devuelto (lo toma otro repartidor)' })
+  @Roles(UserRole.ADMIN, UserRole.LOGISTICA, UserRole.VENDEDOR)
+  async redispatch(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: any) {
+    return this.ordersService.redispatch(id, user.companyId, user.id, `${user.firstName ?? ''} ${user.lastName ?? ''}`.trim());
+  }
+
+  @Get(':id/delivery-photos/:kind')
+  @ApiOperation({ summary: 'Foto de la entrega o de la entrega fallida (privada)' })
+  @Roles(UserRole.ADMIN, UserRole.LOGISTICA, UserRole.VENDEDOR, UserRole.SUPER_ADMIN)
+  async deliveryPhoto(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('kind', new ParseEnumPipe(['proof', 'failure'])) kind: 'proof' | 'failure',
+    @CurrentUser() user: any,
+    @Res() res: Response,
+  ) {
+    const { body, contentType } = await this.ordersService.getDeliveryPhoto(id, user, kind);
+    res.set({ 'Content-Type': contentType, 'Content-Length': String(body.length), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+    res.send(body);
   }
 }
