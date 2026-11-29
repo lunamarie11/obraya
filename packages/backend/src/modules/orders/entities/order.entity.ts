@@ -216,6 +216,16 @@ export class Order {
   @Column({ name: 'net_amount_to_company', type: 'bigint', nullable: true })
   netAmountToCompany: number | null;
 
+  // ADR-029: foto de lo que gana el repartidor independiente que entregó el
+  // pedido (envío − comisión de ObraYa sobre el envío) y de esa comisión.
+  // Null si no lo entregó un repartidor independiente. Si no es null, el
+  // envío completo ya no forma parte de netAmountToCompany.
+  @Column({ name: 'delivery_earning_amount', type: 'bigint', nullable: true })
+  deliveryEarningAmount: number | null;
+
+  @Column({ name: 'delivery_platform_fee_amount', type: 'bigint', nullable: true })
+  deliveryPlatformFeeAmount: number | null;
+
   // Factura electrónica AFIP (ver ADR-010). Se emite al pasar a Despachado;
   // nulos si AFIP no está configurado o el pedido aún no llegó a ese estado.
   @Column({ name: 'afip_cae', nullable: true, length: 20 })

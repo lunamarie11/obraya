@@ -4,8 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   ShieldCheck, LayoutDashboard, Building2, Users,
-  ShoppingCart, Package, LogOut, Activity,
-} from 'lucide-react';
+  ShoppingCart, Package, LogOut, Activity, Bike } from 'lucide-react';
 import { clsx } from 'clsx';
 import { logout, getStoredUser } from '@/lib/auth';
 import { useEffect, useState } from 'react';
@@ -16,6 +15,7 @@ const NAV = [
   { href: '/superadmin/companies',   label: 'Empresas',     icon: Building2 },
   { href: '/superadmin/users',       label: 'Usuarios',     icon: Users },
   { href: '/superadmin/orders',      label: 'Pedidos',      icon: ShoppingCart },
+  { href: '/superadmin/deliveries',  label: 'Repartidores', icon: Bike },
   { href: '/superadmin/products',    label: 'Productos',    icon: Package },
 ];
 

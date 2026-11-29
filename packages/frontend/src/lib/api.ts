@@ -20,7 +20,13 @@ function isBuyerRoute(url?: string) {
 
 // Rutas del repartidor independiente (ver ADR-026): usan un JWT propio (Delivery).
 function isDeliveryRoute(url?: string) {
-  return !!url && (url.includes('/delivery-auth') || url.includes('/delivery-orders'));
+  // /delivery-profile (barrios ADR-028, ganancias y datos de cobro ADR-029)
+  // también es del repartidor: sin esto salía con el token del backoffice
+  // (o ninguno), daba 401 y mandaba al repartidor al login de empresas.
+  return (
+    !!url &&
+    (url.includes('/delivery-auth') || url.includes('/delivery-orders') || url.includes('/delivery-profile'))
+  );
 }
 
 // Inyectar token en cada request, eligiendo el par de tokens según la ruta

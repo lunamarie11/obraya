@@ -5,6 +5,9 @@ import { JwtModule } from '@nestjs/jwt';
 import { PassportModule } from '@nestjs/passport';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Delivery } from './entities/delivery.entity';
+import { DeliveryLedgerEntry } from './entities/delivery-ledger-entry.entity';
+import { DeliveryEarningsService } from './delivery-earnings.service';
+import { DeliveryPayoutsAdminController } from './delivery-payouts-admin.controller';
 import { DeliveriesService } from './deliveries.service';
 import { DeliveryAuthService } from './delivery-auth.service';
 import { DeliveryAuthController } from './delivery-auth.controller';
@@ -13,7 +16,7 @@ import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Delivery]),
+    TypeOrmModule.forFeature([Delivery, DeliveryLedgerEntry]),
     GeoModule,
     PassportModule.register({ defaultStrategy: 'jwt-delivery' }),
     JwtModule.registerAsync({
@@ -25,8 +28,8 @@ import { DeliveryJwtStrategy } from './strategies/delivery-jwt.strategy';
       }),
     }),
   ],
-  controllers: [DeliveryAuthController, DeliveryProfileController],
-  providers: [DeliveriesService, DeliveryAuthService, DeliveryJwtStrategy],
-  exports: [DeliveriesService, DeliveryAuthService],
+  controllers: [DeliveryAuthController, DeliveryProfileController, DeliveryPayoutsAdminController],
+  providers: [DeliveriesService, DeliveryAuthService, DeliveryJwtStrategy, DeliveryEarningsService],
+  exports: [DeliveriesService, DeliveryAuthService, DeliveryEarningsService],
 })
 export class DeliveryModule {}

@@ -1,4 +1,4 @@
-import { Injectable, ConflictException, UnauthorizedException } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
@@ -6,6 +6,7 @@ import { Delivery } from './entities/delivery.entity';
 import { GooglePlacesService } from '../geo/google-places.service';
 import type { GeoArea } from '../geo/geo.types';
 import { RegisterDeliveryDto } from './dto/register-delivery.dto';
+import { UpdatePayoutInfoDto } from './dto/update-payout-info.dto';
 import { normalizeEmail } from '../../common/utils/normalize-email';
 
 @Injectable()
@@ -74,6 +75,20 @@ export class DeliveriesService {
     }
     await this.deliveryRepo.update(deliveryId, { areas });
     return areas;
+  }
+
+  // ADR-029: datos de cobro (CUIL + titular + CBU/CVU o alias).
+  async updatePayoutInfo(deliveryId: string, dto: UpdatePayoutInfoDto) {
+    const cbu = dto.cbu?.trim() || null;
+    const alias = dto.alias?.trim().toLowerCase() || null;
+    if (!cbu && !alias) throw new BadRequestException('Cargá el CBU/CVU o el alias de tu cuenta');
+    await this.deliveryRepo.update(deliveryId, {
+      cuil: dto.cuil,
+      payoutHolderName: dto.holderName.trim(),
+      payoutCbu: cbu,
+      payoutAlias: alias,
+    });
+    return { cuil: dto.cuil, holderName: dto.holderName.trim(), cbu, alias };
   }
 
   async updateLastLogin(deliveryId: string): Promise<void> {

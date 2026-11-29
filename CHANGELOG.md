@@ -4,6 +4,42 @@ Cada cambio importante del proyecto se documenta aqui. Las decisiones arquitecto
 
 ---
 
+## [0.40.0] - 2026-11-29
+
+### Feature: ganancias y liquidación de repartidores independientes (ver ADR-029)
+
+- **Libro de movimientos por repartidor** (`delivery_ledger_entries`): cada
+  entrega suma la ganancia del envío; si el pedido era en efectivo, resta lo
+  que el repartidor le cobró al comprador. Saldo positivo = ObraYa le debe;
+  negativo = tiene que depositar efectivo. Idempotente por pedido.
+- **Ganancia = costo de envío − comisión de ObraYa sobre el envío**
+  (`DELIVERY_PLATFORM_FEE_PERCENT`, default 0). Foto en el pedido
+  (`orders.delivery_earning_amount`, `delivery_platform_fee_amount`).
+- **Neto del comercio:** si el pedido lo entregó un repartidor independiente,
+  el envío ya no se suma a `netAmountToCompany` (también en el webhook de
+  Mercado Pago).
+- **Repartidor:** ve cuánto gana y cuánto efectivo cobra en cada pedido
+  antes de tomarlo; nueva pantalla `/delivery/earnings` con saldo, ganancias
+  de la semana, movimientos y datos de cobro (CUIL, titular, CBU/CVU o alias).
+  Endpoints `GET /delivery-profile/earnings` y `PUT /delivery-profile/payout-info`.
+- **ObraYa (SuperAdmin):** `/superadmin/deliveries` con el saldo de cada
+  repartidor, su cuenta para transferir y el registro de pagos, depósitos de
+  efectivo y ajustes (con referencia y autor). No deja pagar más que el saldo
+  a favor ni registrar depósitos mayores a la deuda. Endpoints
+  `GET /admin/deliveries/balances`, `GET /admin/deliveries/:id/ledger`,
+  `POST /admin/deliveries/:id/settlements`.
+- Migración `1790830000000-DeliveryEarningsLedger`.
+
+### Fixes
+
+- **El repartidor no podía cargar sus barrios** (desde 0.38.0): el cliente
+  API no mandaba el token de repartidor a `/delivery-profile`, daba 401 y lo
+  mandaba al login de empresas. En producción no llegó a pasarle a nadie.
+- **Error de hidratación** en las pantallas del repartidor (la sesión se leía
+  de `localStorage` durante el render del servidor).
+- **El middleware no protegía páginas nuevas del superadmin** (lista fija de
+  rutas): ahora exige rol SuperAdmin para todo `/superadmin/*`.
+
 ## [0.39.0] - 2026-11-28
 
 ### Feature: envíos ubicados con Google (revisión de ADR-028)

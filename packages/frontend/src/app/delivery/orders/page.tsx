@@ -3,10 +3,10 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, X } from 'lucide-react';
+import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, X, Wallet, Banknote } from 'lucide-react';
 import { PlaceSearch } from '@/components/geo/PlaceSearch';
 import { api, formatARS } from '@/lib/api';
-import { getStoredDelivery, deliveryLogout, VehicleType, VEHICLE_LABELS, capacityLabel } from '@/lib/delivery-auth';
+import { useStoredDelivery, deliveryLogout, VehicleType, VEHICLE_LABELS, capacityLabel } from '@/lib/delivery-auth';
 import type { GeoArea, Order } from '@obraya/shared';
 
 async function fetchAvailable(): Promise<Order[]> {
@@ -18,7 +18,7 @@ async function fetchMine(): Promise<Order[]> {
 }
 
 export default function DeliveryOrdersPage() {
-  const delivery = React.useMemo(() => getStoredDelivery(), []);
+  const { delivery, ready } = useStoredDelivery();
   const [tab, setTab] = useState<'available' | 'mine'>('available');
   const queryClient = useQueryClient();
 
@@ -54,6 +54,8 @@ export default function DeliveryOrdersPage() {
     mutationFn: (id: string) => api.put(`/delivery-orders/${id}/delivered`),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['delivery-orders-mine'] }),
   });
+
+  if (!ready) return <div className="min-h-screen bg-slate-50"><Header /></div>;
 
   if (!delivery) {
     return (
@@ -137,6 +139,10 @@ function Header({ delivery }: { delivery?: { firstName: string } | null }) {
         <span className="font-extrabold text-slate-900">ObraYa Delivery</span>
       </div>
       {delivery && (
+        <div className="flex items-center gap-4">
+        <Link href="/delivery/earnings" className="text-sm font-bold text-orange-600 hover:text-orange-700 flex items-center gap-1.5">
+          <Wallet size={15} /> Ganancias
+        </Link>
         <button
           onClick={() => {
             deliveryLogout();
@@ -146,6 +152,7 @@ function Header({ delivery }: { delivery?: { firstName: string } | null }) {
         >
           Salir
         </button>
+        </div>
       )}
     </header>
   );
@@ -206,6 +213,22 @@ function OrderRow({
           </>
         )}
       </p>
+
+      {/* ADR-029: cuánto gana y cuánto efectivo cobra, antes de tomarlo */}
+      {order.deliveryPay && (
+        <div className="flex flex-wrap gap-2 mb-3">
+          <span className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg">
+            <Wallet size={14} />
+            {order.status === 'Entregado' ? 'Ganaste' : 'Ganás'} {formatARS(order.deliveryPay.earning)}
+          </span>
+          {order.deliveryPay.cashToCollect > 0 && (
+            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-lg">
+              <Banknote size={14} />
+              {order.status === 'Entregado' ? 'Cobraste' : 'Cobrás'} {formatARS(order.deliveryPay.cashToCollect)} en efectivo
+            </span>
+          )}
+        </div>
+      )}
 
       {tab === 'available' ? (
         <button

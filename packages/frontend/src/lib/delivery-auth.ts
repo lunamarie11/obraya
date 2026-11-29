@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { api } from './api';
 
 export enum VehicleType {
@@ -94,4 +95,15 @@ export function getStoredDelivery(): DeliveryUser | null {
 export function isDeliveryAuthenticated(): boolean {
   if (typeof window === 'undefined') return false;
   return !!localStorage.getItem('deliveryAccessToken');
+}
+
+// Sesión del repartidor para componentes: se lee recién al montar, así el
+// HTML del servidor (sin localStorage) y el primer render del cliente
+// coinciden y no hay error de hidratación. `ready` = ya se leyó.
+export function useStoredDelivery(): { delivery: DeliveryUser | null; ready: boolean } {
+  const [state, setState] = useState<{ delivery: DeliveryUser | null; ready: boolean }>({ delivery: null, ready: false });
+  useEffect(() => {
+    setState({ delivery: getStoredDelivery(), ready: true });
+  }, []);
+  return state;
 }

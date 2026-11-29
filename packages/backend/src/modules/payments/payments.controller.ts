@@ -56,7 +56,10 @@ export class PaymentsController {
           (info.fee_details ?? []).reduce((sum, fee) => sum + (fee.amount ?? 0), 0) * 100,
         );
         order.mpFeeAmount = mpFeeAmount;
-        order.netAmountToCompany = Number(order.totalAmount) - Number(order.platformCommissionAmount) - mpFeeAmount;
+        // ADR-029: si ya lo entregó un repartidor independiente, el envío es suyo.
+        const shippingToDelivery = order.deliveryEarningAmount != null ? Number(order.shippingCost ?? 0) : 0;
+        order.netAmountToCompany =
+          Number(order.totalAmount) - Number(order.platformCommissionAmount) - mpFeeAmount - shippingToDelivery;
         systemMsg = 'Pago acreditado vía Mercado Pago';
       } else if (info.status === 'rejected') {
         if (order.status === OrderStatus.NUEVO && VALID_TRANSITIONS[order.status].includes(OrderStatus.CANCELADO)) {

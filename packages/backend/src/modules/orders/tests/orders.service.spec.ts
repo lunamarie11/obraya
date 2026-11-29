@@ -20,6 +20,8 @@ import { Company, FleetType } from '../../users/entities/company.entity';
 import { Product } from '../../products/entities/product.entity';
 import { PricesService } from '../../prices/prices.service';
 import { DeliveriesService } from '../../delivery/deliveries.service';
+import { DeliveryEarningsService } from '../../delivery/delivery-earnings.service';
+import { PaymentMethod } from '../entities/order.entity';
 import { VehicleType } from '../../logistics/entities/driver.entity';
 import { UserRole } from '../../users/entities/company-user.entity';
 
@@ -134,13 +136,17 @@ const mockDataSource = {
       create: jest.fn((data) => ({ ...data })),
       save: jest.fn(async (entity) => entity),
     };
-    return cb({ getRepository: (entity: any) => {
+    return cb({ save: mockOrderRepo.save, getRepository: (entity: any) => {
       if (entity === Order) return orderRepo;
       if (entity === Company) return mockCompanyRepo;
       return messageRepo;
     }});
   }),
 };
+
+// ADR-029: cálculo real (10% de comisión sobre el envío), sin escribir en la base.
+const deliveryEarnings = new DeliveryEarningsService({} as any, {} as any, {} as any, { get: () => '10' } as any);
+const recordDeliveredSpy = jest.spyOn(deliveryEarnings, 'recordDelivered').mockResolvedValue(undefined);
 
 // ADR-028 (rev. 19/11): Google deshabilitado por default; cada test lo habilita.
 const mockPlacesService = {
@@ -165,6 +171,7 @@ describe('OrdersService', () => {
         { provide: getRepositoryToken(Product), useValue: mockProductRepo },
         { provide: PricesService, useValue: mockPricesService },
         { provide: DeliveriesService, useValue: mockDeliveriesService },
+        { provide: DeliveryEarningsService, useValue: deliveryEarnings },
         { provide: DataSource, useValue: mockDataSource },
         { provide: StockService, useValue: mockStockService },
         { provide: PaymentsService, useValue: mockPaymentsService },
@@ -428,6 +435,55 @@ describe('OrdersService', () => {
       );
     });
 
+    describe('ganancias del repartidor (ADR-029)', () => {
+      it('al entregar guarda la ganancia, registra el libro y saca el envío del neto del comercio', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(
+          makeOrder({
+            status: OrderStatus.DESPACHADO,
+            assignedDeliveryId: 'del-1',
+            paymentMethod: PaymentMethod.EFECTIVO,
+            totalAmount: 1880000,
+            shippingCost: 80000,
+            platformCommissionAmount: 72000,
+            mpFeeAmount: 0,
+            netAmountToCompany: 1808000,
+          }),
+        );
+
+        const res: any = await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Repartidor');
+
+        const saved = mockOrderRepo.save.mock.calls.at(-1)![0];
+        expect(saved.deliveryEarningAmount).toBe(72000); // 80000 − 10%
+        expect(saved.deliveryPlatformFeeAmount).toBe(8000);
+        expect(saved.netAmountToCompany).toBe(1880000 - 72000 - 80000);
+        expect(recordDeliveredSpy).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ id: 'order-uuid-1' }),
+          'del-1',
+          { earning: 72000, platformFee: 8000, cashToCollect: 1880000 },
+        );
+        // El repartidor ve su ganancia, no el desglose interno.
+        expect(res.deliveryPay).toEqual({ earning: 72000, platformFee: 8000, cashToCollect: 1880000 });
+        expect(res.netAmountToCompany).toBeUndefined();
+        expect(res.deliveryEarningAmount).toBeUndefined();
+      });
+
+      it('con Mercado Pago sin acreditar no inventa el neto (lo calcula el webhook)', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(
+          makeOrder({
+            status: OrderStatus.DESPACHADO,
+            assignedDeliveryId: 'del-1',
+            paymentMethod: PaymentMethod.MERCADO_PAGO,
+            shippingCost: 50000,
+            netAmountToCompany: null,
+          }),
+        );
+        const res: any = await service.markDeliveredByDelivery('order-uuid-1', 'del-1', 'Repartidor');
+        expect(mockOrderRepo.save.mock.calls.at(-1)![0].netAmountToCompany).toBeNull();
+        expect(res.deliveryPay.cashToCollect).toBe(0);
+      });
+    });
+
     it('si falla buscar al comprador no rompe el cambio de estado', async () => {
       mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.NUEVO }));
       mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.ACEPTADO }));
@@ -633,6 +689,13 @@ describe('OrdersService', () => {
         ]);
         const res = await service.findAvailableForDelivery('d1');
         expect(res.map((o) => o.id)).toEqual(['ok']);
+      });
+
+      it('cada pedido disponible muestra cuánto gana el repartidor (ADR-029)', async () => {
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.AUTO, zipCodes: ['1173'] });
+        qb.getMany.mockResolvedValueOnce([despachado({ id: 'ok', shippingCost: 120000, paymentMethod: PaymentMethod.TRANSFERENCIA })]);
+        const [o]: any[] = await service.findAvailableForDelivery('d1');
+        expect(o.deliveryPay).toEqual({ earning: 108000, platformFee: 12000, cashToCollect: 0 });
       });
 
       it('bicicleta no ve 3 bolsas de cemento (150 kg)', async () => {

@@ -36,6 +36,7 @@ import { GeoArea, GeoPlace, placeInAreas } from '../geo/geo.types';
 import { VEHICLE_CAPACITY_KG, LARGE_ORDER_MIN_CAPACITY_KG, canVehicleCarry } from '../logistics/vehicle-capacity';
 import { VehicleType } from '../logistics/entities/driver.entity';
 import { DeliveriesService } from '../delivery/deliveries.service';
+import { DeliveryEarningsService, DeliveryPayQuote } from '../delivery/delivery-earnings.service';
 import { UserRole } from '../users/entities/company-user.entity';
 
 @Injectable()
@@ -55,6 +56,7 @@ export class OrdersService {
     private readonly productRepo: Repository<Product>,
     private readonly pricesService: PricesService,
     private readonly deliveriesService: DeliveriesService,
+    private readonly deliveryEarnings: DeliveryEarningsService,
     private readonly places: GooglePlacesService,
     private readonly dataSource: DataSource,
     private readonly stockService: StockService,
@@ -84,7 +86,14 @@ export class OrdersService {
   // interno de ObraYa (comisión propia, fee de MP, neto que recibe la
   // empresa) — solo el backoffice del fabricante lo necesita.
   private hideFinancials(order: Order): Order {
-    const { platformCommissionAmount, mpFeeAmount, netAmountToCompany, ...rest } = order;
+    const {
+      platformCommissionAmount,
+      mpFeeAmount,
+      netAmountToCompany,
+      deliveryEarningAmount,
+      deliveryPlatformFeeAmount,
+      ...rest
+    } = order;
     return rest as Order;
   }
 
@@ -548,7 +557,24 @@ export class OrdersService {
       .andWhere("(order.fleetType IS NULL OR order.fleetType = 'tercerizada')")
       .orderBy('order.createdAt', 'ASC')
       .getMany();
-    return this.hideFinancialsAll(orders.filter((o) => this.deliveryIneligibilityReason(o, delivery) === null));
+    return orders
+      .filter((o) => this.deliveryIneligibilityReason(o, delivery) === null)
+      .map((o) => this.withDeliveryPay(o));
+  }
+
+  // ADR-029: el repartidor ve cuánto gana y cuánto efectivo cobra antes de
+  // tomar el pedido. En pedidos ya entregados se usa la foto guardada.
+  private withDeliveryPay(order: Order): Order & { deliveryPay: DeliveryPayQuote } {
+    const quote = this.deliveryEarnings.quote(order);
+    const deliveryPay =
+      order.deliveryEarningAmount != null
+        ? {
+            ...quote,
+            earning: Number(order.deliveryEarningAmount),
+            platformFee: Number(order.deliveryPlatformFeeAmount ?? 0),
+          }
+        : quote;
+    return { ...this.hideFinancials(order), deliveryPay };
   }
 
   async findAllForDelivery(deliveryId: string): Promise<Order[]> {
@@ -557,7 +583,7 @@ export class OrdersService {
       relations: ['items'],
       order: { assignedDeliveryAt: 'DESC' },
     });
-    return this.hideFinancialsAll(orders);
+    return orders.map((o) => this.withDeliveryPay(o));
   }
 
   // Mismo patrón de UPDATE atómico condicional que claimOrder, pero sin
@@ -627,7 +653,21 @@ export class OrdersService {
 
     order.status = OrderStatus.ENTREGADO;
     order.actualDeliveryDate = new Date();
-    const saved = await this.orderRepo.save(order);
+
+    // ADR-029: ganancia del repartidor (foto en el pedido + libro). El envío
+    // deja de ser del comercio: lo cobra el repartidor (y la comisión de
+    // ObraYa sobre el envío, si hay).
+    const quote = this.deliveryEarnings.quote(order);
+    order.deliveryEarningAmount = quote.earning;
+    order.deliveryPlatformFeeAmount = quote.platformFee;
+    if (order.netAmountToCompany != null) {
+      order.netAmountToCompany = this.netAmountToCompany(order, Number(order.mpFeeAmount ?? 0));
+    }
+    const saved = await this.dataSource.transaction(async (manager) => {
+      const result = await manager.save(order);
+      await this.deliveryEarnings.recordDelivered(manager, order, deliveryId, quote);
+      return result;
+    });
 
     // Ver updateStatus: ahi se genera un mensaje de sistema por cada cambio
     // de estado, pero este metodo (flujo de delivery independiente, ADR-026)
@@ -648,7 +688,17 @@ export class OrdersService {
     // Antes este flujo no avisaba al comprador ni por push ni por mail.
     this.notifyBuyer(saved, OrderStatus.ENTREGADO);
 
-    return this.hideFinancials(saved);
+    return this.withDeliveryPay(saved);
+  }
+
+  // Lo que le queda al comercio (ADR-029): total − comisión − fee MP y, si lo
+  // entregó un repartidor independiente, menos el envío.
+  netAmountToCompany(
+    order: Pick<Order, 'totalAmount' | 'platformCommissionAmount' | 'shippingCost' | 'deliveryEarningAmount'>,
+    mpFeeAmount: number,
+  ): number {
+    const shippingToDelivery = order.deliveryEarningAmount != null ? Number(order.shippingCost ?? 0) : 0;
+    return Number(order.totalAmount) - Number(order.platformCommissionAmount) - mpFeeAmount - shippingToDelivery;
   }
 
   // Push + email al comprador en cada cambio de estado (ver ADR-011).

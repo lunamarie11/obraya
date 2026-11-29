@@ -286,4 +286,67 @@ export interface Order {
   mpPaymentId?: string;
   paymentUrl?: string;
   paymentStatus?: string;
+  // ADR-029: solo en los endpoints del repartidor independiente.
+  deliveryPay?: DeliveryPayQuote;
+}
+
+// ─── Ganancias de repartidores independientes (ADR-029) ─────────────────────
+// Montos en centavos de ARS.
+
+export interface DeliveryPayQuote {
+  earning: number;
+  platformFee: number;
+  cashToCollect: number;
+}
+
+export type DeliveryLedgerEntryType = 'earning' | 'cash_collected' | 'payout' | 'cash_deposit' | 'adjustment';
+
+// amount con signo: + ObraYa le debe al repartidor, − el repartidor le debe a ObraYa.
+export interface DeliveryLedgerEntry {
+  id: string;
+  type: DeliveryLedgerEntryType;
+  amount: number;
+  orderId: string | null;
+  description: string | null;
+  reference: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+export interface DeliveryEarningsSummary {
+  balance: number;
+  earnedTotal: number;
+  earnedThisWeek: number;
+  deliveredCount: number;
+  paidTotal: number;
+  platformFeePercent: number;
+  entries: DeliveryLedgerEntry[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface DeliveryPayoutInfo {
+  cuil: string | null;
+  holderName: string | null;
+  cbu: string | null;
+  alias: string | null;
+}
+
+export interface DeliveryBalanceRow {
+  id: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  phone: string | null;
+  vehicleType: string;
+  isActive: boolean;
+  cuil: string | null;
+  payoutCbu: string | null;
+  payoutAlias: string | null;
+  payoutHolderName: string | null;
+  balance: number;
+  earnedTotal: number;
+  cashCollectedTotal: number;
+  lastPayoutAt: string | null;
 }

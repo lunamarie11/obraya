@@ -57,6 +57,19 @@ export class Delivery {
   @Column({ type: 'jsonb', default: () => "'[]'" })
   areas: GeoArea[];
 
+  // ADR-029: datos para que ObraYa le transfiera sus ganancias.
+  @Column({ type: 'varchar', length: 11, nullable: true })
+  cuil: string | null;
+
+  @Column({ name: 'payout_cbu', type: 'varchar', length: 22, nullable: true })
+  payoutCbu: string | null;
+
+  @Column({ name: 'payout_alias', type: 'varchar', length: 20, nullable: true })
+  payoutAlias: string | null;
+
+  @Column({ name: 'payout_holder_name', type: 'varchar', length: 150, nullable: true })
+  payoutHolderName: string | null;
+
   @Column({ name: 'fcm_token', nullable: true, length: 255 })
   fcmToken: string;
 

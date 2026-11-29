@@ -56,8 +56,11 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL('/login', request.url));
   }
 
-  // Superadmin routes — requieren rol SuperAdmin
-  const isSuperAdminRoute = SUPERADMIN_PREFIXES.some((p) => pathname.startsWith(p));
+  // Superadmin routes — requieren rol SuperAdmin. Cualquier página bajo
+  // /superadmin/ (la lista explícita quedaba desactualizada al sumar páginas,
+  // p. ej. /superadmin/deliveries); /superadmin a secas es el login.
+  const isSuperAdminRoute =
+    pathname.startsWith('/superadmin/') || SUPERADMIN_PREFIXES.some((p) => pathname.startsWith(p));
   if (isSuperAdminRoute) {
     const role = request.cookies.get('userRole')?.value;
     if (role !== 'SuperAdmin') {
