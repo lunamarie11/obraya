@@ -96,6 +96,32 @@ export class DeliveryAlertsService implements OnModuleInit {
     return (await this.subscriptionRepo.count({ where: { deliveryId } })) > 0;
   }
 
+  // ADR-033: cuáles de estos repartidores tienen push activo (para priorizar
+  // ofertas a quien seguro se entera).
+  async subscribedDeliveryIds(deliveryIds: string[]): Promise<Set<string>> {
+    if (!deliveryIds.length) return new Set();
+    const rows = await this.subscriptionRepo.find({ where: { deliveryId: In(deliveryIds) }, select: ['deliveryId'] });
+    return new Set(rows.map((r) => r.deliveryId));
+  }
+
+  // ADR-033: oferta exclusiva con tiempo para aceptar. Solo push (un mail
+  // llegaría tarde); la app abierta la ve por su cuenta.
+  async notifyOffer(deliveryId: string, alert: NewOrderAlert & { seconds: number }): Promise<void> {
+    if (!this.pushEnabled) return;
+    try {
+      const subscriptions = await this.subscriptionRepo.find({ where: { deliveryId } });
+      const payload = JSON.stringify({
+        title: `Te ofrecemos un pedido en ${alert.area}`,
+        body: `Ganás ${formatArs(alert.earning)} · ${alert.weightLabel}. Tenés ${alert.seconds} s para aceptarlo.`,
+        url: '/delivery/orders',
+        tag: `offer-${alert.orderId}`,
+      });
+      await Promise.all(subscriptions.map((sub) => this.sendPush(sub, payload)));
+    } catch (err) {
+      this.logger.warn(`No se pudo avisar la oferta del pedido ${alert.orderId}: ${(err as Error).message}`);
+    }
+  }
+
   // Avisa a estos repartidores (ya filtrados como elegibles) de un pedido nuevo.
   async notifyNewOrder(deliveryIds: string[], alert: NewOrderAlert, now = new Date()): Promise<void> {
     if (!deliveryIds.length) return;

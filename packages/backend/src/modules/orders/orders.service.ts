@@ -39,6 +39,8 @@ import { GoogleMapsService } from '../logistics/google-maps.service';
 import { LogisticsService } from '../logistics/logistics.service';
 import { Company, DeliveryOption, FleetType, normalizePostalCode } from '../users/entities/company.entity';
 import { resolveShipping } from './shipping-resolver';
+import { deliveryIneligibilityReason } from './delivery-eligibility';
+import { DeliveryDispatchService } from './delivery-dispatch.service';
 import { GooglePlacesService } from '../geo/google-places.service';
 import { GeoArea, GeoPlace, placeInAreas } from '../geo/geo.types';
 import { VEHICLE_CAPACITY_KG, LARGE_ORDER_MIN_CAPACITY_KG, canVehicleCarry } from '../logistics/vehicle-capacity';
@@ -84,6 +86,7 @@ export class OrdersService {
     private readonly deliveryVerification: DeliveryVerificationService,
     private readonly deliveryAlerts: DeliveryAlertsService,
     private readonly privateStorage: PrivateStorageService,
+    private readonly dispatch: DeliveryDispatchService,
     private readonly places: GooglePlacesService,
     private readonly dataSource: DataSource,
     private readonly stockService: StockService,
@@ -212,21 +215,7 @@ export class OrdersService {
     order: Order,
     delivery: { vehicleType?: VehicleType | null; zipCodes?: string[] | null; areas?: GeoArea[] | null },
   ): string | null {
-    if (order.fleetType && order.fleetType !== FleetType.TERCERIZADA) {
-      return 'Este pedido no es para repartidores independientes';
-    }
-    // ADR-028 (rev. 19/11): barrios de Google; los códigos postales quedan
-    // como respaldo para pedidos/repartidores anteriores.
-    const inAreas = placeInAreas(order.deliveryGeo, delivery.areas);
-    const zips = new Set((delivery.zipCodes ?? []).map((z) => normalizePostalCode(z)));
-    const inZips = zips.has(normalizePostalCode(order.deliveryAddress?.postalCode));
-    if (!inAreas && !inZips) {
-      return 'Este pedido no es de tus zonas de trabajo';
-    }
-    if (!canVehicleCarry(delivery.vehicleType, order)) {
-      return 'Tu vehículo no puede llevar este pedido';
-    }
-    return null;
+    return deliveryIneligibilityReason(order, delivery);
   }
 
   async create(companyId: string, buyerId: string, dto: CreateOrderDto): Promise<Order> {
@@ -586,7 +575,14 @@ export class OrdersService {
       .andWhere("(order.fleetType IS NULL OR order.fleetType = 'tercerizada')")
       .orderBy('order.createdAt', 'ASC')
       .getMany();
+    // ADR-033: lo que se le está ofreciendo a otro repartidor no se muestra;
+    // lo que se le ofrece a él aparece como oferta, no en la lista.
+    const [offeredToOthers, mine] = await Promise.all([
+      this.dispatch.ordersOfferedToOthers(deliveryId),
+      this.dispatch.activeOfferFor(deliveryId),
+    ]);
     return orders
+      .filter((o) => !offeredToOthers.has(o.id) && o.id !== mine?.orderId)
       .filter((o) => this.deliveryIneligibilityReason(o, delivery) === null)
       .map((o) => this.withDeliveryPay(o));
   }
@@ -639,6 +635,16 @@ export class OrdersService {
     const reason = this.deliveryIneligibilityReason(order, delivery ?? {});
     if (reason) throw new ForbiddenException(reason);
 
+    // ADR-033: mientras se le ofrece a otro, nadie más lo puede tomar. Si la
+    // oferta es suya, reclamarlo equivale a aceptarla.
+    const offer = await this.dispatch.pendingOfferForOrder(id);
+    if (offer && offer.deliveryId !== deliveryId) {
+      throw new ConflictException('Este pedido se le está ofreciendo a otro repartidor');
+    }
+    if (offer && !(await this.dispatch.markAccepted(offer.id, deliveryId))) {
+      throw new ConflictException('La oferta de este pedido ya venció');
+    }
+
     const result = await this.orderRepo
       .createQueryBuilder()
       .update(Order)
@@ -655,8 +661,39 @@ export class OrdersService {
       throw new ConflictException('Este pedido ya fue tomado por otro repartidor');
     }
 
+    await this.dispatch.cancelPendingForOrder(id);
     const claimed = await this.orderRepo.findOne({ where: { id }, relations: ['items'] });
     return this.withDeliveryPay(claimed as Order);
+  }
+
+  // ── ADR-033: ofertas ────────────────────────────────────────────────────
+
+  async getActiveOffer(deliveryId: string) {
+    const offer = await this.dispatch.activeOfferFor(deliveryId);
+    if (!offer) return null;
+    const order = await this.orderRepo.findOne({ where: { id: offer.orderId }, relations: ['items'] });
+    if (!order) return null;
+    return {
+      id: offer.id,
+      expiresAt: offer.expiresAt,
+      secondsLeft: Math.max(0, Math.round((new Date(offer.expiresAt).getTime() - Date.now()) / 1000)),
+      distanceMeters: offer.distanceMeters,
+      order: this.withDeliveryPay(order),
+    };
+  }
+
+  async acceptOffer(offerId: string, deliveryId: string) {
+    const offer = await this.dispatch.activeOfferFor(deliveryId);
+    if (!offer || offer.id !== offerId) throw new ConflictException('La oferta ya no está disponible');
+    // claimOrderForDelivery valida todo (zona, vehículo, verificación) y
+    // acepta la oferta de forma atómica.
+    return this.claimOrderForDelivery(offer.orderId, deliveryId);
+  }
+
+  async rejectOffer(offerId: string, deliveryId: string) {
+    const ok = await this.dispatch.reject(offerId, deliveryId);
+    if (!ok) throw new ConflictException('La oferta ya no está disponible');
+    return { rejected: true };
   }
 
   async unassignOrderForDelivery(id: string, deliveryId: string): Promise<Order> {
@@ -687,27 +724,10 @@ export class OrdersService {
   // verificación) más estar conectados. En segundo plano: nunca bloquea ni
   // hace fallar el cambio de estado.
   notifyDeliveriesAboutOrder(order: Order, exceptDeliveryId?: string): void {
-    if (order.status !== OrderStatus.DESPACHADO) return;
-    if (order.assignedDriverId || order.assignedDeliveryId) return;
-    if (order.fleetType && order.fleetType !== FleetType.TERCERIZADA) return;
-
-    (async () => {
-      const candidates = await this.deliveriesService.findActiveAvailable();
-      const eligible: string[] = [];
-      for (const d of candidates) {
-        if (d.id === exceptDeliveryId) continue;
-        if (this.deliveryIneligibilityReason(order, d) !== null) continue;
-        if (await this.deliveryVerification.orderBlockReason(d.id)) continue;
-        eligible.push(d.id);
-      }
-      if (!eligible.length) return;
-      await this.deliveryAlerts.notifyNewOrder(eligible, {
-        orderId: order.id,
-        area: order.deliveryGeo?.areaNames?.[0] || order.shippingZoneName || 'tu zona',
-        earning: this.deliveryEarnings.quote(order).earning,
-        weightLabel: order.weightIncomplete ? 'pedido grande' : `${Number(order.totalWeightKg ?? 0)} kg`,
-      });
-    })().catch((err) => this.logger.warn(`No se pudo avisar a repartidores del pedido ${order.id}: ${(err as Error).message}`));
+    // ADR-033: ofertas en cascada (o aviso a todos si está desactivado).
+    this.dispatch
+      .dispatch(order, exceptDeliveryId ? [exceptDeliveryId] : [])
+      .catch((err) => this.logger.warn(`No se pudo despachar a repartidores el pedido ${order.id}: ${(err as Error).message}`));
   }
 
   // ── ADR-032: viaje del repartidor independiente ──────────────────────────

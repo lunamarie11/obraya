@@ -31,6 +31,26 @@ export class DeliveryOrdersController {
     return this.ordersService.findAllForDelivery(delivery.id);
   }
 
+  // ── ADR-033: ofertas (asignación automática) ────────────────────────────
+
+  @Get('offers/active')
+  @ApiOperation({ summary: 'Oferta vigente para este repartidor (o null)' })
+  async activeOffer(@CurrentUser() delivery: any) {
+    return (await this.ordersService.getActiveOffer(delivery.id)) ?? { offer: null };
+  }
+
+  @Post('offers/:offerId/accept')
+  @ApiOperation({ summary: 'Aceptar la oferta: el pedido pasa a ser suyo' })
+  async acceptOffer(@Param('offerId', ParseUUIDPipe) offerId: string, @CurrentUser() delivery: any) {
+    return this.ordersService.acceptOffer(offerId, delivery.id);
+  }
+
+  @Post('offers/:offerId/reject')
+  @ApiOperation({ summary: 'Rechazar la oferta: se le ofrece a otro repartidor' })
+  async rejectOffer(@Param('offerId', ParseUUIDPipe) offerId: string, @CurrentUser() delivery: any) {
+    return this.ordersService.rejectOffer(offerId, delivery.id);
+  }
+
   @Post(':id/claim')
   @ApiOperation({ summary: 'Reclamar un pedido disponible' })
   async claim(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() delivery: any) {

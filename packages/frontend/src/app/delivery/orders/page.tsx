@@ -6,6 +6,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Package, ArrowRight, LogIn, MapPin, CheckCircle2, Weight, X, Wallet, Banknote, ShieldCheck, Bell, BellOff, Loader2 } from 'lucide-react';
 import { PlaceSearch } from '@/components/geo/PlaceSearch';
 import { STAGE_LABELS, TripActions } from '@/components/delivery/TripActions';
+import { OfferCard, useLocationReporter } from '@/components/delivery/OfferCard';
 import { api, formatARS } from '@/lib/api';
 import { useStoredDelivery, deliveryLogout, VehicleType, VEHICLE_LABELS, capacityLabel } from '@/lib/delivery-auth';
 import type { DeliveryVerificationStatus, GeoArea, Order } from '@obraya/shared';
@@ -73,6 +74,10 @@ export default function DeliveryOrdersPage() {
   });
 
 
+  // ADR-033: conectado y verificado → informa ubicación y recibe ofertas.
+  const canWork = !!delivery && !!profileQuery.data?.isAvailable && !profileQuery.data?.orderBlockReason;
+  useLocationReporter(canWork);
+
   if (!ready) return <div className="min-h-screen bg-slate-50"><Header /></div>;
 
   if (!delivery) {
@@ -97,6 +102,8 @@ export default function DeliveryOrdersPage() {
         {profileQuery.data?.orderBlockReason && (
           <VerificationBanner status={profileQuery.data.verificationStatus} reason={profileQuery.data.orderBlockReason} />
         )}
+
+        <OfferCard enabled={canWork} />
 
         {profileQuery.data && (
           <AlertsPanel

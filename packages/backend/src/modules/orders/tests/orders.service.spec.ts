@@ -24,6 +24,7 @@ import { DeliveryEarningsService } from '../../delivery/delivery-earnings.servic
 import { DeliveryVerificationService } from '../../delivery/delivery-verification.service';
 import { DeliveryAlertsService } from '../../delivery/delivery-alerts.service';
 import { PrivateStorageService } from '../../delivery/private-storage.service';
+import { DeliveryDispatchService } from '../delivery-dispatch.service';
 import { DeliveryFailureReason, DeliveryStage } from '../entities/order.entity';
 import { PaymentMethod } from '../entities/order.entity';
 import { VehicleType } from '../../logistics/entities/driver.entity';
@@ -160,6 +161,17 @@ const mockDeliveryVerification = { orderBlockReason: jest.fn().mockResolvedValue
 // ADR-031
 const mockDeliveryAlerts = { notifyNewOrder: jest.fn().mockResolvedValue(undefined) };
 
+// ADR-033: el despacho por ofertas se prueba en delivery-dispatch.service.spec.
+const mockDispatch = {
+  dispatch: jest.fn().mockResolvedValue(undefined),
+  ordersOfferedToOthers: jest.fn().mockResolvedValue(new Set()),
+  activeOfferFor: jest.fn().mockResolvedValue(null),
+  pendingOfferForOrder: jest.fn().mockResolvedValue(null),
+  markAccepted: jest.fn().mockResolvedValue('order-uuid-1'),
+  cancelPendingForOrder: jest.fn().mockResolvedValue(undefined),
+  reject: jest.fn().mockResolvedValue(true),
+};
+
 // ADR-032
 const mockPrivateStorage = { put: jest.fn().mockResolvedValue(undefined), get: jest.fn(), delete: jest.fn() };
 
@@ -190,6 +202,7 @@ describe('OrdersService', () => {
         { provide: DeliveryVerificationService, useValue: mockDeliveryVerification },
         { provide: DeliveryAlertsService, useValue: mockDeliveryAlerts },
         { provide: PrivateStorageService, useValue: mockPrivateStorage },
+        { provide: DeliveryDispatchService, useValue: mockDispatch },
         { provide: DataSource, useValue: mockDataSource },
         { provide: StockService, useValue: mockStockService },
         { provide: PaymentsService, useValue: mockPaymentsService },
@@ -356,71 +369,59 @@ describe('OrdersService', () => {
       expect(result.status).toBe(OrderStatus.DESPACHADO);
     });
 
-    describe('avisos a repartidores al despachar (ADR-031)', () => {
+    describe('despacho a repartidores (ADR-031/033)', () => {
       const despachadoTercerizado = (extra: any = {}) =>
         makeOrder({
           status: OrderStatus.DESPACHADO,
           fleetType: FleetType.TERCERIZADA,
           deliveryAddress: { street: 'X', city: 'CABA', province: 'BA', postalCode: '1173' } as any,
-          shippingZoneName: 'Almagro',
-          shippingCost: 80000,
-          totalWeightKg: 100,
-          weightIncomplete: false,
           ...extra,
         });
 
-      it('avisa solo a los conectados de la zona, con vehículo y verificación', async () => {
+      it('al despachar arranca el despacho del pedido', async () => {
         mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.PREPARACION }));
         mockOrderRepo.findOne.mockResolvedValueOnce(despachadoTercerizado());
-        mockDeliveriesService.findActiveAvailable.mockResolvedValueOnce([
-          { id: 'ok', vehicleType: VehicleType.CAMIONETA, zipCodes: ['1173'], areas: [] },
-          { id: 'otra-zona', vehicleType: VehicleType.CAMIONETA, zipCodes: ['1600'], areas: [] },
-          { id: 'en-moto', vehicleType: VehicleType.MOTO, zipCodes: ['1173'], areas: [] },
-          { id: 'sin-verificar', vehicleType: VehicleType.AUTO, zipCodes: ['1173'], areas: [] },
-        ]);
-        mockDeliveryVerification.orderBlockReason.mockImplementation(async (id: string) =>
-          id === 'sin-verificar' ? 'Para tomar pedidos primero tenés que verificar tu identidad' : null,
-        );
-
         await service.updateStatus('order-uuid-1', 'company-uuid-1', { status: OrderStatus.DESPACHADO }, 'u1', 'Admin');
         await flush();
-
-        expect(mockDeliveryAlerts.notifyNewOrder).toHaveBeenCalledWith(['ok'], {
-          orderId: 'order-uuid-1',
-          area: 'Almagro',
-          earning: 72000, // 80000 − 10% (comisión de prueba de este spec)
-          weightLabel: '100 kg',
-        });
-        mockDeliveryVerification.orderBlockReason.mockResolvedValue(null);
+        expect(mockDispatch.dispatch).toHaveBeenCalledWith(expect.objectContaining({ id: 'order-uuid-1' }), []);
       });
 
-      it('flota propia o retiro: no avisa a repartidores independientes', async () => {
-        mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.PREPARACION }));
-        mockOrderRepo.findOne.mockResolvedValueOnce(despachadoTercerizado({ fleetType: FleetType.PROPIA }));
-        await service.updateStatus('order-uuid-1', 'company-uuid-1', { status: OrderStatus.DESPACHADO }, 'u1', 'Admin');
-        await flush();
-        expect(mockDeliveriesService.findActiveAvailable).not.toHaveBeenCalled();
-        expect(mockDeliveryAlerts.notifyNewOrder).not.toHaveBeenCalled();
-      });
-
-      it('si un repartidor lo libera, avisa a los demás pero no a él', async () => {
+      it('si un repartidor lo libera, se despacha sin él', async () => {
         mockOrderRepo.findOne.mockResolvedValueOnce(despachadoTercerizado({ assignedDeliveryId: 'el-que-suelta' }));
-        mockDeliveriesService.findActiveAvailable.mockResolvedValueOnce([
-          { id: 'el-que-suelta', vehicleType: VehicleType.CAMIONETA, zipCodes: ['1173'], areas: [] },
-          { id: 'otro', vehicleType: VehicleType.CAMIONETA, zipCodes: ['1173'], areas: [] },
-        ]);
         await service.unassignOrderForDelivery('order-uuid-1', 'el-que-suelta');
         await flush();
-        expect(mockDeliveryAlerts.notifyNewOrder).toHaveBeenCalledWith(['otro'], expect.objectContaining({ orderId: 'order-uuid-1' }));
+        expect(mockDispatch.dispatch).toHaveBeenCalledWith(expect.objectContaining({ id: 'order-uuid-1' }), ['el-que-suelta']);
       });
 
-      it('si falla avisar, el despacho no se rompe', async () => {
+      it('si falla el despacho, el cambio de estado no se rompe', async () => {
         mockOrderRepo.findOne.mockResolvedValueOnce(makeOrder({ status: OrderStatus.PREPARACION }));
         mockOrderRepo.findOne.mockResolvedValueOnce(despachadoTercerizado());
-        mockDeliveriesService.findActiveAvailable.mockRejectedValueOnce(new Error('db caída'));
+        mockDispatch.dispatch.mockRejectedValueOnce(new Error('db caída'));
         const res = await service.updateStatus('order-uuid-1', 'company-uuid-1', { status: OrderStatus.DESPACHADO }, 'u1', 'Admin');
         await flush();
         expect(res.status).toBe(OrderStatus.DESPACHADO);
+      });
+
+      it('no se puede reclamar un pedido que se le está ofreciendo a otro', async () => {
+        mockOrderRepo.findOne.mockResolvedValueOnce(despachadoTercerizado());
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.AUTO, zipCodes: ['1173'] });
+        mockDispatch.pendingOfferForOrder.mockResolvedValueOnce({ id: 'of-1', deliveryId: 'otro', orderId: 'order-uuid-1' });
+        await expect(service.claimOrderForDelivery('order-uuid-1', 'd1')).rejects.toThrow('ofreciendo a otro');
+      });
+
+      it('la lista de disponibles no muestra lo que se le ofrece a otro', async () => {
+        mockDispatch.ordersOfferedToOthers.mockResolvedValueOnce(new Set(['ofrecido']));
+        mockDeliveriesService.findById.mockResolvedValueOnce({ vehicleType: VehicleType.AUTO, zipCodes: ['1173'] });
+        const qb: any = {
+          leftJoinAndSelect: jest.fn().mockReturnThis(),
+          where: jest.fn().mockReturnThis(),
+          andWhere: jest.fn().mockReturnThis(),
+          orderBy: jest.fn().mockReturnThis(),
+          getMany: jest.fn().mockResolvedValue([despachadoTercerizado({ id: 'ofrecido' }), despachadoTercerizado({ id: 'libre' })]),
+        };
+        mockOrderRepo.createQueryBuilder.mockReturnValueOnce(qb);
+        const res = await service.findAvailableForDelivery('d1');
+        expect(res.map((o) => o.id)).toEqual(['libre']);
       });
     });
 

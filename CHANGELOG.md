@@ -4,6 +4,29 @@ Cada cambio importante del proyecto se documenta aqui. Las decisiones arquitecto
 
 ---
 
+## [0.44.0] - 2026-11-29
+
+### Feature: asignación automática de pedidos por ofertas (ver ADR-033)
+
+- **Ofertas en cascada:** cuando un pedido queda disponible se le ofrece a
+  un repartidor por vez, con 60 segundos para aceptar (push "Te ofrecemos
+  un pedido" + tarjeta con cuenta regresiva). Si rechaza o vence, pasa al
+  siguiente; después de 5 ofertas, o si no hay a quién, queda abierto para
+  todos (modo anterior). Nunca se le vuelve a ofrecer a quien ya lo tuvo.
+- **Prioridad:** app abierta y más cerca del local del comercio primero;
+  después quien tiene avisos push; a igualdad, quien hace más que no recibe
+  un pedido.
+- Mientras se le ofrece a alguien, el pedido no aparece en la lista de los
+  demás ni lo pueden reclamar. Transiciones atómicas: aceptar justo al
+  vencer no se pisa con el vencimiento.
+- **Ubicación del repartidor:** la web informa su posición cada ~30 s
+  mientras está conectado y con la app abierta.
+- Configurable: `AUTO_ASSIGN_ENABLED`, `AUTO_ASSIGN_OFFER_SECONDS`,
+  `AUTO_ASSIGN_MAX_OFFERS`. Vencimientos revisados cada 5 s por el backend.
+- Endpoints `GET /delivery-orders/offers/active`,
+  `POST /delivery-orders/offers/:id/accept|reject`. Migración
+  `1790870000000-DeliveryOffers`.
+
 ## [0.43.0] - 2026-11-29
 
 ### Feature: etapas del viaje, prueba de entrega y entrega fallida (ver ADR-032)

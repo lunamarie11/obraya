@@ -1,3 +1,6 @@
+import { DeliveryOffer } from './entities/delivery-offer.entity';
+import { DeliveryLocation } from '../delivery/entities/delivery-location.entity';
+import { DeliveryDispatchService } from './delivery-dispatch.service';
 import { forwardRef, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { Order } from './entities/order.entity';
@@ -22,7 +25,7 @@ import { DeliveryModule } from '../delivery/delivery.module';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Order, OrderItem, OrderMessage, Company, Product]),
+    TypeOrmModule.forFeature([Order, OrderItem, OrderMessage, Company, Product, DeliveryOffer, DeliveryLocation]),
     PricesModule,
     GeoModule,
     StockModule,
@@ -39,7 +42,7 @@ import { DeliveryModule } from '../delivery/delivery.module';
     DeliveryModule,
   ],
   controllers: [OrdersController, BuyerOrdersController, DeliveryOrdersController],
-  providers: [OrdersService],
+  providers: [OrdersService, DeliveryDispatchService],
   exports: [OrdersService],
 })
 export class OrdersModule {}

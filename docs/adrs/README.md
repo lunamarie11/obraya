@@ -32,6 +32,7 @@ Registro de decisiones arquitectonicas del proyecto ObraYa.
 | 030 | Verificación de repartidores independientes | Aceptado | 2026-11-29 |
 | 031 | Avisos de pedidos nuevos a repartidores (Web Push + mail) | Aceptado | 2026-11-29 |
 | 032 | Etapas del viaje, prueba de entrega y entrega fallida | Aceptado | 2026-11-29 |
+| 033 | Asignación automática de pedidos por ofertas en cascada | Aceptado | 2026-11-29 |
 
 ## Como agregar un ADR
 
